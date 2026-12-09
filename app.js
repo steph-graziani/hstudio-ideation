@@ -1,0 +1,577 @@
+// HStudio Ideation: brainstorm de produto pessoal.
+// Tudo fica no navegador deste computador: chaves, contexto privado, sessões e imagens (localStorage + IndexedDB).
+// Nada disso vai para o GitHub; o repositório só tem este código.
+import Anthropic from "https://esm.sh/@anthropic-ai/sdk@1.18.0";
+
+const MODELO_CLAUDE = "claude-opus-5-5";
+const MG_BASE = "https://api.magnific.com/v1/ai/text-to-image/flux-2-klein";
+
+// ---------- utilidades ----------
+const $ = (s) => document.querySelector(s);
+const el = (tag, attrs = {}, ...filhos) => {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k === "class") e.className = v;
+    else if (k.startsWith("on")) e.addEventListener(k.slice(2), v);
+    else if (v !== undefined && v !== null) e.setAttribute(k, v);
+  }
+  for (const f of filhos.flat()) if (f !== null && f !== undefined) e.append(f.nodeType ? f : document.createTextNode(String(f)));
+  return e;
+};
+const uid = () => Math.random().toString(36).slice(2, 10);
+const conf = {
+  get: (k, d = "") => localStorage.getItem("hsi_" + k) ?? d,
+  set: (k, v) => localStorage.setItem("hsi_" + k, v),
+};
+function aviso(msg, erro = false, ms = 4200) {
+  const a = $("#aviso");
+  a.textContent = msg;
+  a.className = "aviso" + (erro ? " erro" : "");
+  clearTimeout(aviso._t);
+  aviso._t = setTimeout(() => a.classList.add("oculto"), ms);
+}
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// ---------- IndexedDB (sessões com imagens) ----------
+const db = await new Promise((res, rej) => {
+  const r = indexedDB.open("hs-ideation", 1);
+  r.onupgradeneeded = () => r.result.createObjectStore("sessoes", { keyPath: "id" });
+  r.onsuccess = () => res(r.result);
+  r.onerror = () => rej(r.error);
+});
+const dbOp = (modo, fn) => new Promise((res, rej) => {
+  const tx = db.transaction("sessoes", modo);
+  const req = fn(tx.objectStore("sessoes"));
+  tx.oncomplete = () => res(req?.result);
+  tx.onerror = () => rej(tx.error);
+});
+const salvarSessao = (s) => { s.atualizado = Date.now(); return dbOp("readwrite", (st) => st.put(s)); };
+const lerSessoes = () => dbOp("readonly", (st) => st.getAll());
+
+// ---------- imagens ----------
+async function arquivoParaDataUrl(file, max = 1280) {
+  const url = URL.createObjectURL(file);
+  const img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = url; });
+  const esc = Math.min(1, max / Math.max(img.width, img.height));
+  const c = document.createElement("canvas");
+  c.width = Math.round(img.width * esc); c.height = Math.round(img.height * esc);
+  const g = c.getContext("2d");
+  g.fillStyle = "#fff"; g.fillRect(0, 0, c.width, c.height);
+  g.drawImage(img, 0, 0, c.width, c.height);
+  URL.revokeObjectURL(url);
+  return c.toDataURL("image/jpeg", 0.88);
+}
+const b64 = (dataUrl) => dataUrl.split(",")[1];
+async function urlParaDataUrl(url) {
+  try {
+    const r = await fetch(url);
+    if (!r.ok) throw new Error(r.status);
+    const blob = await r.blob();
+    return await new Promise((res) => { const fr = new FileReader(); fr.onload = () => res(fr.result); fr.readAsDataURL(blob); });
+  } catch { return null; } // link expira com o tempo; se não der para guardar, fica o link
+}
+
+// ---------- estado ----------
+let sessao = null;
+
+function novaSessao() {
+  return { id: uid(), criado: Date.now(), tema: "", ideia: "", refs: [], brief: null, rodadas: [], imagens: [], marcadas: [] };
+}
+
+// ---------- Claude ----------
+function clienteClaude() {
+  const apiKey = conf.get("an_key");
+  if (!apiKey) throw new Error("Falta a chave da API do Claude (Configurações).");
+  // App pessoal: a chave fica só no navegador deste computador.
+  return new Anthropic({ apiKey, dangerouslyAllowBrowser: true });
+}
+
+const REGRAS = `Você é o product designer sênior da Harmony Luxury Furniture (HStudio Miami): mobiliário residencial de alto padrão para o mercado de luxo da Flórida (condos e casas grandes, designers de interiores), fabricado no Brasil.
+Seu trabalho aqui é brainstorm de produto com o Steph, que lidera o produto: ele traz ideias soltas, desenhos e referências; você devolve direções coerentes, bem embasadas e diferentes entre si.
+
+Regras que não mudam:
+- Nunca inventar medida, preço, prazo ou regra de fornecedor. Toda medida sai com a origem: "guideline Harmony", "ergonomia (fonte)", "referência" ou "proposta minha - a validar". Medidas em cm redondos e em polegadas.
+- Guideline interno da Harmony vem antes de ergonomia; ergonomia antes de benchmark.
+- Respeitar a direção do Salim (CEO) que está no contexto: o que ele aprova, veta, referências, cores e materiais.
+- Não repetir peça que já existe na linha (ver análise geral e vendas no contexto). Se uma direção ficar perto de um produto nosso, dizer qual.
+- Respeitar o gosto do Steph (aprovados e vetados) quando vier na mensagem.
+- Escrever em português do Brasil, frases simples e diretas, sem jargão de marketing. Os prompts de imagem em inglês.
+- Prompt de imagem por variação: foto de estúdio de UMA peça, centralizada, vista 3/4 frontal, fundo branco infinito, luz suave difusa, materiais realistas, sem pessoas, sem texto, sem logo. Descrever forma, proporção, material e acabamento com precisão (é isso que guia a imagem).`;
+
+function blocoContexto() {
+  const raw = conf.get("contexto");
+  if (!raw) return null;
+  try {
+    const c = JSON.parse(raw);
+    const txt = (c.blocos || []).map((b) => `### ${b.titulo}\n${b.texto}`).join("\n\n");
+    return `Contexto privado da Harmony (gerado em ${c.gerado_em || "?"}):\n\n${txt}`;
+  } catch { return null; }
+}
+
+function textoGosto() {
+  const g = JSON.parse(conf.get("gosto", "[]"));
+  if (!g.length) return "";
+  const ult = g.slice(-60);
+  return "\n\nGosto do Steph em sessões anteriores (mais recentes por último):\n" +
+    ult.map((x) => `- ${x.voto === "gostei" ? "GOSTOU" : "NÃO GOSTOU"}: ${x.nome} (${x.tema}) - ${x.conceito}${x.motivo ? ` | motivo: ${x.motivo}` : ""}`).join("\n");
+}
+
+async function chamarClaude(conteudoUsuario, schema, esforco = "medium") {
+  const client = clienteClaude();
+  const system = [{ type: "text", text: REGRAS }];
+  const ctx = blocoContexto();
+  if (ctx) system.push({ type: "text", text: ctx, cache_control: { type: "ephemeral" } });
+  const stream = client.beta.messages.stream({
+    model: MODELO_CLAUDE,
+    max_tokens: 32000,
+    betas: ["server-side-fallback-2026-07-01"],
+    fallbacks: "default",
+    system,
+    output_config: { effort: esforco, format: { type: "json_schema", schema } },
+    messages: [{ role: "user", content: conteudoUsuario }],
+  });
+  const resp = await stream.finalMessage();
+  if (resp.stop_reason === "refusal") throw new Error("O modelo recusou o pedido" + (resp.stop_details?.explanation ? `: ${resp.stop_details.explanation}` : "."));
+  if (resp.stop_reason === "max_tokens") throw new Error("A resposta passou do tamanho máximo. Tente com menos variações.");
+  const texto = resp.content.filter((b) => b.type === "text").map((b) => b.text).join("");
+  try { return JSON.parse(texto); } catch { throw new Error("A resposta veio fora do formato. Tente de novo."); }
+}
+
+function conteudoComRefs(textoFinal) {
+  const partes = [];
+  sessao.refs.forEach((r, i) => {
+    partes.push({ type: "text", text: `Imagem ${i + 1} (${r.tipo})${r.nota ? `: ${r.nota}` : ""}` });
+    partes.push({ type: "image", source: { type: "base64", media_type: "image/jpeg", data: b64(r.dataUrl) } });
+  });
+  partes.push({ type: "text", text: textoFinal });
+  return partes;
+}
+
+// ---------- schemas ----------
+const S_STR = { type: "string" };
+const S_BRIEF = {
+  type: "object", additionalProperties: false,
+  required: ["tipologia", "porque_existe", "leitura_referencias", "preco_fornecedor", "fica_de_fora", "perto_da_linha", "perguntas"],
+  properties: {
+    tipologia: S_STR,
+    porque_existe: S_STR,
+    leitura_referencias: { type: "array", items: { type: "object", additionalProperties: false, required: ["imagem", "o_que_vale"], properties: { imagem: { type: "integer" }, o_que_vale: S_STR } } },
+    preco_fornecedor: S_STR,
+    fica_de_fora: S_STR,
+    perto_da_linha: S_STR,
+    perguntas: { type: "array", items: S_STR },
+  },
+};
+const S_VAR = {
+  type: "object", additionalProperties: false,
+  required: ["id", "nome", "conceito", "porque_miami", "medidas", "material", "fornecedor_provavel", "risco", "prompt_en", "refs"],
+  properties: {
+    id: S_STR, nome: S_STR, conceito: S_STR, porque_miami: S_STR,
+    medidas: { type: "array", items: { type: "object", additionalProperties: false, required: ["item", "valor", "origem"], properties: { item: S_STR, valor: S_STR, origem: S_STR } } },
+    material: S_STR, fornecedor_provavel: S_STR, risco: S_STR, prompt_en: S_STR,
+    refs: { type: "array", items: { type: "integer" } },
+  },
+};
+const S_DIRECOES = {
+  type: "object", additionalProperties: false, required: ["direcoes"],
+  properties: {
+    direcoes: {
+      type: "array",
+      items: {
+        type: "object", additionalProperties: false,
+        required: ["letra", "nome", "eixo", "conceito", "prompt_folha_en", "variacoes"],
+        properties: { letra: S_STR, nome: S_STR, eixo: S_STR, conceito: S_STR, prompt_folha_en: S_STR, variacoes: { type: "array", items: S_VAR } },
+      },
+    },
+  },
+};
+
+// ---------- Magnific ----------
+async function mgGerar({ prompt, refs = [], resolucao = "1k", seed, aspect = "square_1_1" }) {
+  const key = conf.get("mg_key");
+  if (!key) throw new Error("Falta a chave da API do Magnific (Configurações).");
+  const corpo = { prompt, aspect_ratio: aspect, resolution: resolucao, output_format: "jpeg" };
+  if (seed !== undefined && seed !== null) corpo.seed = seed;
+  const campos = ["input_image", "input_image_2", "input_image_3", "input_image_4"];
+  refs.slice(0, 4).forEach((d, i) => { corpo[campos[i]] = b64(d); });
+  const r = await fetch(MG_BASE, { method: "POST", headers: { "Content-Type": "application/json", "x-magnific-api-key": key }, body: JSON.stringify(corpo) });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(`Magnific ${r.status}: ${j.message || JSON.stringify(j.invalid_params || j)}`);
+  const task = j.data?.task_id;
+  if (!task) throw new Error("Magnific não devolveu o número da tarefa.");
+  for (let i = 0; i < 90; i++) {
+    await sleep(i < 5 ? 1500 : 3000);
+    const s = await fetch(`${MG_BASE}/${task}`, { headers: { "x-magnific-api-key": key } });
+    const sj = await s.json().catch(() => ({}));
+    const st = sj.data?.status;
+    if (st === "COMPLETED") return { url: sj.data.generated?.[0], task };
+    if (st === "FAILED") throw new Error("A geração falhou no Magnific.");
+  }
+  throw new Error("O Magnific demorou demais. A tarefa pode ter terminado depois: " + task);
+}
+
+// ---------- confirmação de custo ----------
+function confirmarCusto(n, resolucao) {
+  const preco = parseFloat(conf.get(resolucao === "2k" ? "preco_2k" : "preco_1k", "")) || 0;
+  return new Promise((res) => {
+    const caixa = $("#modalCaixa");
+    caixa.className = "caixa";
+    caixa.replaceChildren(
+      el("h2", {}, "Confirmar gasto"),
+      el("p", {}, `${n} imagem(ns) em ${resolucao} no Magnific (FLUX.2 Klein).`),
+      preco
+        ? el("p", {}, el("b", {}, `Estimativa: ${n} × US$ ${preco.toFixed(3)} = US$ ${(n * preco).toFixed(3)}`), el("small", {}, "Preço por imagem que você colocou em Configurações. Confira no painel do Magnific se mudou."))
+        : el("p", {}, el("b", {}, "Preço por imagem não configurado."), el("small", {}, "Coloque em Configurações o valor do FLUX.2 Klein que aparece em magnific.com/api/pricing.")),
+      el("div", { class: "acoes" },
+        el("button", { class: "bt linha", onclick: () => { fecharModal(); res(false); } }, "Cancelar"),
+        el("button", { class: "bt cheio", onclick: () => { fecharModal(); res(true); } }, "Gerar")),
+    );
+    $("#modal").classList.remove("oculto");
+  });
+}
+function fecharModal() { $("#modal").classList.add("oculto"); }
+$("#modal").addEventListener("click", (e) => { if (e.target.id === "modal") fecharModal(); });
+
+// ---------- lista lateral ----------
+async function desenharLista() {
+  const todas = (await lerSessoes()).sort((a, b) => b.atualizado - a.atualizado);
+  $("#listaSessoes").replaceChildren(...todas.map((s) =>
+    el("div", { class: "item-sessao" + (sessao?.id === s.id ? " ativa" : ""), onclick: () => abrirSessao(s) },
+      s.tema || "Sem tema", el("small", {}, new Date(s.criado).toLocaleDateString("pt-BR")))));
+}
+
+function abrirSessao(s) {
+  sessao = s;
+  $("#vazio").classList.add("oculto");
+  $("#sessao").classList.remove("oculto");
+  $("#tema").value = s.tema;
+  $("#ideia").value = s.ideia;
+  desenharRefs(); desenharBrief(); desenharDirecoes(); desenharGaleria();
+  irPara(s.rodadas.length ? "direcoes" : s.brief ? "brief" : "entrada");
+  desenharLista();
+}
+
+function irPara(etapa) {
+  document.querySelectorAll(".etapa").forEach((b) => b.classList.toggle("ativa", b.dataset.etapa === etapa));
+  for (const n of ["entrada", "brief", "direcoes", "galeria"]) $("#etapa-" + n).classList.toggle("oculto", n !== etapa);
+}
+document.querySelectorAll(".etapa").forEach((b) => b.addEventListener("click", () => irPara(b.dataset.etapa)));
+
+$("#btNova").addEventListener("click", async () => { const s = novaSessao(); await salvarSessao(s); abrirSessao(s); $("#tema").focus(); });
+$("#tema").addEventListener("change", async () => { sessao.tema = $("#tema").value.trim(); await salvarSessao(sessao); desenharLista(); });
+$("#ideia").addEventListener("change", async () => { sessao.ideia = $("#ideia").value; await salvarSessao(sessao); });
+
+// ---------- entrada: referências ----------
+async function adicionarArquivos(files) {
+  for (const f of files) {
+    if (!f.type.startsWith("image/")) continue;
+    sessao.refs.push({ id: uid(), tipo: "referência", nota: "", dataUrl: await arquivoParaDataUrl(f) });
+  }
+  await salvarSessao(sessao); desenharRefs();
+}
+$("#arquivos").addEventListener("change", (e) => adicionarArquivos(e.target.files));
+const zona = $("#soltar");
+zona.addEventListener("dragover", (e) => { e.preventDefault(); zona.classList.add("sobre"); });
+zona.addEventListener("dragleave", () => zona.classList.remove("sobre"));
+zona.addEventListener("drop", (e) => { e.preventDefault(); zona.classList.remove("sobre"); adicionarArquivos(e.dataTransfer.files); });
+document.addEventListener("paste", (e) => {
+  if (!sessao || $("#etapa-entrada").classList.contains("oculto")) return;
+  const fs = [...e.clipboardData.items].filter((i) => i.type.startsWith("image/")).map((i) => i.getAsFile());
+  if (fs.length) adicionarArquivos(fs);
+});
+
+function desenharRefs() {
+  $("#refs").replaceChildren(...sessao.refs.map((r, i) => {
+    const sel = el("select", { onchange: async (e) => { r.tipo = e.target.value; await salvarSessao(sessao); } },
+      ...["desenho", "referência", "material", "ambiente"].map((t) => el("option", t === r.tipo ? { selected: "" } : {}, t)));
+    return el("div", { class: "ref" },
+      el("img", { src: r.dataUrl }),
+      el("span", { class: "num" }, i + 1),
+      el("button", { class: "tirar", title: "Tirar", onclick: async () => { sessao.refs.splice(i, 1); await salvarSessao(sessao); desenharRefs(); } }, "×"),
+      sel,
+      el("input", { type: "text", placeholder: "O que vale aqui? (opcional)", value: r.nota, onchange: async (e) => { r.nota = e.target.value; await salvarSessao(sessao); } }));
+  }));
+}
+
+// ---------- brief ----------
+async function comBotao(bt, fn) {
+  bt.disabled = true; bt.classList.add("carregando");
+  try { await fn(); } catch (e) { console.error(e); aviso(e.message || String(e), true, 9000); }
+  finally { bt.disabled = false; bt.classList.remove("carregando"); }
+}
+
+$("#btBrief").addEventListener("click", (e) => comBotao(e.currentTarget, async () => {
+  sessao.tema = $("#tema").value.trim(); sessao.ideia = $("#ideia").value;
+  if (!sessao.ideia.trim() && !sessao.refs.length) throw new Error("Escreva a ideia ou coloque pelo menos uma imagem.");
+  $("#statusSessao").textContent = "Lendo ideias e referências...";
+  const brief = await chamarClaude(conteudoComRefs(
+    `Tema: ${sessao.tema || "(sem tema)"}\nIdeias do Steph:\n${sessao.ideia || "(só imagens)"}${textoGosto()}\n\n` +
+    `Monte o brief curto desta peça para o Steph confirmar. Em leitura_referencias, para cada imagem diga o que vale dela (forma, proporção, material, detalhe). ` +
+    `Em perto_da_linha, diga se algo da linha atual da Harmony já está perto disso (ou "nada perto"). Em perguntas, só dúvidas reais que mudam o desenho (no máximo 3).`),
+    S_BRIEF, "medium");
+  sessao.brief = brief;
+  await salvarSessao(sessao);
+  $("#statusSessao").textContent = "";
+  desenharBrief(); irPara("brief");
+}));
+
+const CAMPOS_BRIEF = [
+  ["tipologia", "Tipologia"], ["porque_existe", "Por que existe"], ["preco_fornecedor", "Preço e fornecedor provável"],
+  ["fica_de_fora", "O que fica de fora"], ["perto_da_linha", "Perto da nossa linha"],
+];
+function desenharBrief() {
+  const b = sessao?.brief;
+  if (!b) { $("#briefForm").replaceChildren(el("p", { class: "ajuda" }, "Monte o brief na etapa 1.")); return; }
+  const campo = (rot, valor, onch) => el("div", { class: "campo-brief" }, el("label", { class: "rotulo" }, rot), el("textarea", { rows: 2, onchange: onch }, valor));
+  $("#briefForm").replaceChildren(
+    ...CAMPOS_BRIEF.map(([k, rot]) => campo(rot, b[k] || "", async (e) => { b[k] = e.target.value; await salvarSessao(sessao); })),
+    campo("O que vale em cada referência", (b.leitura_referencias || []).map((r) => `${r.imagem}: ${r.o_que_vale}`).join("\n"), async (e) => {
+      b.leitura_referencias = e.target.value.split("\n").filter(Boolean).map((l) => { const m = l.match(/^(\d+)\s*:\s*(.*)$/); return m ? { imagem: +m[1], o_que_vale: m[2] } : { imagem: 0, o_que_vale: l }; });
+      await salvarSessao(sessao);
+    }),
+    campo("Perguntas (responda aqui mesmo, se quiser)", (b.perguntas || []).join("\n"), async (e) => { b.perguntas = e.target.value.split("\n").filter(Boolean); await salvarSessao(sessao); }),
+  );
+}
+
+// ---------- direções ----------
+function textoBrief() {
+  const b = sessao.brief;
+  return [
+    `Tipologia: ${b.tipologia}`, `Por que existe: ${b.porque_existe}`, `Preço e fornecedor: ${b.preco_fornecedor}`,
+    `Fica de fora: ${b.fica_de_fora}`, `Perto da linha: ${b.perto_da_linha}`,
+    `O que vale nas referências:\n${(b.leitura_referencias || []).map((r) => `- imagem ${r.imagem}: ${r.o_que_vale}`).join("\n")}`,
+    `Perguntas/respostas:\n${(b.perguntas || []).join("\n")}`,
+  ].join("\n");
+}
+const instrucaoVariacoes = (n) =>
+  `Cada direção tem ${n} variações. ids das variações = letra da direção + número (A1, A2...). ` +
+  `refs = números das imagens do Steph que devem guiar a imagem daquela variação (no máximo 4, pode ser vazio). ` +
+  `prompt_folha_en = um prompt único que mostra as ${n} variações da direção lado a lado, mesma escala, fundo branco infinito, luz de estúdio, sem texto e sem rótulos, descrevendo cada peça da esquerda para a direita.`;
+
+$("#btDirecoes").addEventListener("click", (e) => comBotao(e.currentTarget, async () => {
+  if (!sessao.brief) throw new Error("Monte o brief primeiro.");
+  const n = +$("#nVar").value;
+  $("#statusSessao").textContent = "Criando as 3 direções...";
+  const r = await chamarClaude(conteudoComRefs(
+    `Tema: ${sessao.tema}\nIdeias do Steph:\n${sessao.ideia}\n\nBrief confirmado:\n${textoBrief()}${textoGosto()}\n\n` +
+    `Crie 3 direções bem diferentes entre si: A = comercial e segura (vende fácil em Miami), B = evolução da linha Harmony (cara das peças que já vendem), C = autoral, para coleção. ` +
+    instrucaoVariacoes(n)), S_DIRECOES, "high");
+  sessao.rodadas.push({ n: sessao.rodadas.length + 1, quando: Date.now(), feedback: "", direcoes: r.direcoes });
+  await salvarSessao(sessao);
+  $("#statusSessao").textContent = "";
+  desenharDirecoes(); irPara("direcoes");
+}));
+
+$("#btRodada").addEventListener("click", (e) => comBotao(e.currentTarget, async () => {
+  const fb = $("#feedback").value.trim();
+  if (!fb) throw new Error("Escreva o que quer mudar ou misturar.");
+  if (!sessao.rodadas.length) throw new Error("Gere as direções primeiro.");
+  const anteriores = sessao.rodadas.map((ro) => `Rodada ${ro.n}:\n` + ro.direcoes.map((d) =>
+    `${d.letra} ${d.nome}: ${d.conceito}\n` + d.variacoes.map((v) => `  ${v.id} ${v.nome}: ${v.conceito} | ${v.material}`).join("\n")).join("\n")).join("\n\n");
+  const fav = sessao.imagens.filter((i) => i.voto === "gostei").map((i) => `${i.varId || i.letra}: ${i.nome}${i.motivo ? ` (${i.motivo})` : ""}`).join("\n");
+  const n = +$("#nVar").value;
+  $("#statusSessao").textContent = "Criando a nova rodada...";
+  const r = await chamarClaude(conteudoComRefs(
+    `Tema: ${sessao.tema}\nBrief:\n${textoBrief()}\n\nRodadas anteriores:\n${anteriores}\n\nImagens que o Steph marcou como gostei:\n${fav || "(nenhuma)"}${textoGosto()}\n\n` +
+    `Pedido do Steph para esta rodada: ${fb}\n\nCrie a nova rodada seguindo o pedido (pode ser 1, 2 ou 3 direções, o que fizer sentido). Use letras novas que não repitam as anteriores (D, E, F...). ` +
+    instrucaoVariacoes(n)), S_DIRECOES, "high");
+  sessao.rodadas.push({ n: sessao.rodadas.length + 1, quando: Date.now(), feedback: fb, direcoes: r.direcoes });
+  $("#feedback").value = "";
+  await salvarSessao(sessao);
+  $("#statusSessao").textContent = "";
+  desenharDirecoes();
+}));
+
+function desenharDirecoes() {
+  const alvo = $("#direcoes");
+  if (!sessao?.rodadas.length) { alvo.replaceChildren(el("p", { class: "ajuda" }, "As direções aparecem aqui depois do brief.")); return; }
+  const blocos = [];
+  [...sessao.rodadas].reverse().forEach((ro) => {
+    blocos.push(el("p", { class: "ajuda" }, `Rodada ${ro.n}${ro.feedback ? `: "${ro.feedback}"` : ""}`));
+    ro.direcoes.forEach((d) => {
+      blocos.push(el("div", { class: "direcao" },
+        el("div", { class: "eixo" }, `${d.letra} · ${d.eixo}`),
+        el("h2", {}, d.nome),
+        el("p", { class: "conceito" }, d.conceito),
+        el("div", { class: "variacoes" }, ...d.variacoes.map((v) => cardVariacao(v))),
+        el("details", { class: "prompt" }, el("summary", {}, "Prompt da folha (editável)"),
+          el("textarea", { rows: 4, onchange: async (e) => { d.prompt_folha_en = e.target.value; await salvarSessao(sessao); } }, d.prompt_folha_en)),
+      ));
+    });
+  });
+  alvo.replaceChildren(...blocos);
+}
+
+function cardVariacao(v) {
+  const marcada = sessao.marcadas.includes(v.id);
+  const chk = el("input", { type: "checkbox", onchange: async (e) => {
+    if (e.target.checked) { if (!sessao.marcadas.includes(v.id)) sessao.marcadas.push(v.id); }
+    else sessao.marcadas = sessao.marcadas.filter((x) => x !== v.id);
+    await salvarSessao(sessao); desenharDirecoes();
+  } });
+  if (marcada) chk.checked = true;
+  return el("div", { class: "variacao" + (marcada ? " marcada" : "") },
+    el("label", { class: "marcar" }, chk, "gerar"),
+    el("div", { class: "id" }, v.id),
+    el("h3", {}, v.nome),
+    el("div", {}, v.conceito),
+    el("dl", {},
+      el("dt", {}, "Por que em Miami"), el("dd", {}, v.porque_miami),
+      el("dt", {}, "Medidas"), el("dd", {}, ...v.medidas.map((m) => el("div", { class: "medida" }, `${m.item}: ${m.valor} `,
+        el("span", { class: "origem" + (/validar|proposta/i.test(m.origem) ? " validar" : "") }, `(${m.origem})`)))),
+      el("dt", {}, "Material"), el("dd", {}, v.material),
+      el("dt", {}, "Fornecedor provável"), el("dd", {}, v.fornecedor_provavel),
+      el("dt", {}, "Risco"), el("dd", {}, v.risco),
+      el("dt", {}, "Referências usadas"), el("dd", {}, v.refs.length ? v.refs.map((n) => "imagem " + n).join(", ") : "nenhuma")),
+    el("details", { class: "prompt" }, el("summary", {}, "Prompt da imagem (editável)"),
+      el("textarea", { rows: 4, onchange: async (e) => { v.prompt_en = e.target.value; await salvarSessao(sessao); } }, v.prompt_en)),
+  );
+}
+
+// ---------- gerar imagens ----------
+function todasDirecoes() { return sessao.rodadas.flatMap((r) => r.direcoes); }
+function todasVariacoes() { return todasDirecoes().flatMap((d) => d.variacoes.map((v) => ({ ...v, _letra: d.letra }))); }
+const refsDe = (nums) => (nums || []).map((n) => sessao.refs[n - 1]?.dataUrl).filter(Boolean);
+
+$("#btGerar").addEventListener("click", (e) => comBotao(e.currentTarget, async () => {
+  const modo = $("#modoImg").value;
+  let pedidos = [];
+  if (modo === "folha") {
+    const ult = sessao.rodadas[sessao.rodadas.length - 1];
+    pedidos = ult.direcoes.map((d) => ({
+      tipo: "folha", letra: d.letra, nome: `Folha ${d.letra} · ${d.nome}`, conceito: d.conceito, prompt: d.prompt_folha_en,
+      refs: refsDe([...new Set(d.variacoes.flatMap((v) => v.refs))].slice(0, 4)), aspect: "horizontal_2_1",
+    }));
+  } else {
+    const vs = todasVariacoes().filter((v) => sessao.marcadas.includes(v.id));
+    if (!vs.length) throw new Error("Marque as variações (caixinha 'gerar') primeiro.");
+    pedidos = vs.map((v) => ({ tipo: "variacao", varId: v.id, letra: v._letra, nome: `${v.id} · ${v.nome}`, conceito: v.conceito, prompt: v.prompt_en, refs: refsDe(v.refs), aspect: "square_1_1" }));
+  }
+  if (!(await confirmarCusto(pedidos.length, "1k"))) return;
+  irPara("galeria");
+  await rodarPedidos(pedidos, "1k");
+}));
+
+async function rodarPedidos(pedidos, resolucao) {
+  const itens = pedidos.map((p) => ({ id: uid(), ...p, refs: undefined, nRefs: p.refs.length, resolucao, seed: p.seed ?? Math.floor(Math.random() * 4e9), quando: Date.now(), status: "gerando" }));
+  sessao.imagens.unshift(...itens);
+  await salvarSessao(sessao); desenharGaleria();
+  await Promise.all(itens.map(async (it, i) => {
+    try {
+      const r = await mgGerar({ prompt: it.prompt, refs: pedidos[i].refs, resolucao, seed: it.seed, aspect: it.aspect });
+      it.url = r.url; it.task = r.task;
+      it.dataUrl = await urlParaDataUrl(r.url);
+      it.status = "ok";
+    } catch (e) { it.status = "erro"; it.erro = e.message; }
+    await salvarSessao(sessao); desenharGaleria();
+  }));
+  const erros = itens.filter((i) => i.status === "erro");
+  if (erros.length) aviso(`${erros.length} imagem(ns) com erro: ${erros[0].erro}`, true, 10000);
+}
+
+// ---------- galeria + gosto ----------
+function registrarGosto(it, voto) {
+  const g = JSON.parse(conf.get("gosto", "[]")).filter((x) => x.imgId !== it.id);
+  if (voto) g.push({ imgId: it.id, data: new Date().toISOString().slice(0, 10), tema: sessao.tema, nome: it.nome, conceito: it.conceito, prompt: it.prompt, voto, motivo: it.motivo || "" });
+  conf.set("gosto", JSON.stringify(g));
+}
+
+function desenharGaleria() {
+  const g = $("#galeria");
+  if (!sessao?.imagens.length) { g.replaceChildren(el("p", { class: "ajuda" }, "As imagens geradas aparecem aqui.")); return; }
+  g.replaceChildren(...sessao.imagens.map((it) => {
+    const src = it.dataUrl || it.url;
+    const corpo = it.status === "gerando" ? el("div", { class: "pendente carregando" }, "Gerando")
+      : it.status === "erro" ? el("div", { class: "pendente" }, "Erro: " + (it.erro || ""))
+      : el("img", { src, onclick: () => ampliar(src) });
+    const votar = async (v) => { it.voto = it.voto === v ? null : v; registrarGosto(it, it.voto); await salvarSessao(sessao); desenharGaleria(); };
+    return el("div", { class: "card-img" + (it.voto === "gostei" ? " gostei" : it.voto === "nao" ? " nao" : "") },
+      corpo,
+      el("div", { class: "info" },
+        el("b", {}, it.nome), el("div", {}, `${it.resolucao} · ${new Date(it.quando).toLocaleString("pt-BR")}${it.nRefs ? ` · ${it.nRefs} ref.` : ""}`),
+        el("input", { type: "text", placeholder: "Por quê? (entra no seu gosto)", value: it.motivo || "", onchange: async (e) => { it.motivo = e.target.value; if (it.voto) registrarGosto(it, it.voto); await salvarSessao(sessao); } }),
+        el("div", { class: "botoes" },
+          el("button", { class: "bt mini " + (it.voto === "gostei" ? "cheio" : "linha"), onclick: () => votar("gostei") }, "Gostei"),
+          el("button", { class: "bt mini " + (it.voto === "nao" ? "cheio" : "linha"), onclick: () => votar("nao") }, "Não"),
+          it.status === "ok" ? el("button", { class: "bt mini linha", onclick: () => altaResolucao(it) }, "Alta (2k)") : null,
+          it.status === "ok" ? el("a", { class: "bt mini linha", href: src, download: nomeArquivo(it), target: "_blank" }, "Baixar") : null,
+        )),
+    );
+  }));
+}
+
+function nomeArquivo(it) {
+  const limpa = (s) => (s || "").normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/[^A-Za-z0-9]+/g, "_").replace(/^_|_$/g, "");
+  return `${new Date(it.quando).toISOString().slice(0, 10).replace(/-/g, ".")}_${limpa(sessao.tema)}_${limpa(it.nome)}_${it.resolucao}.jpg`;
+}
+
+async function altaResolucao(it) {
+  if (!(await confirmarCusto(1, "2k"))) return;
+  const d = todasDirecoes().find((x) => x.letra === it.letra);
+  const nums = it.varId ? todasVariacoes().find((v) => v.id === it.varId)?.refs : [...new Set((d?.variacoes || []).flatMap((v) => v.refs))].slice(0, 4);
+  await rodarPedidos([{ tipo: it.tipo, varId: it.varId, letra: it.letra, nome: it.nome + " (2k)", conceito: it.conceito, prompt: it.prompt, refs: refsDe(nums), aspect: it.aspect, seed: it.seed }], "2k");
+}
+
+function ampliar(src) {
+  const caixa = $("#modalCaixa");
+  caixa.className = "caixa grande";
+  caixa.replaceChildren(el("img", { src, onclick: fecharModal }));
+  $("#modal").classList.remove("oculto");
+}
+
+$("#btExportar").addEventListener("click", () => {
+  const blob = new Blob([JSON.stringify(sessao, null, 1)], { type: "application/json" });
+  const a = el("a", { href: URL.createObjectURL(blob), download: `brainstorm_${(sessao.tema || "sessao").replace(/[^A-Za-z0-9]+/g, "_")}.json` });
+  a.click();
+});
+
+// ---------- configurações ----------
+$("#btConfig").addEventListener("click", () => {
+  const caixa = $("#modalCaixa");
+  caixa.className = "caixa";
+  const campo = (rot, k, tipo = "password", dica = "") => el("div", { class: "linha-campo" },
+    el("label", { class: "rotulo" }, rot),
+    el("input", { type: tipo, value: conf.get(k), onchange: (e) => conf.set(k, e.target.value.trim()) }),
+    dica ? el("small", {}, dica) : null);
+  const ctx = (() => { try { const c = JSON.parse(conf.get("contexto")); return `Carregado: ${c.blocos.length} blocos, gerado em ${c.gerado_em}.`; } catch { return "Nenhum contexto carregado."; } })();
+  const inpCtx = el("input", { type: "file", accept: ".json", onchange: async (e) => {
+    const t = await e.target.files[0].text();
+    try { const c = JSON.parse(t); if (!c.blocos) throw 0; conf.set("contexto", t); aviso("Contexto carregado."); fecharModal(); }
+    catch { aviso("Esse arquivo não é o contexto do brainstorm.", true); }
+  } });
+  caixa.replaceChildren(
+    el("h2", {}, "Configurações"),
+    el("small", {}, "Tudo aqui fica só neste navegador, neste computador. Nada vai para o GitHub."),
+    campo("Chave da API do Magnific", "mg_key", "password", "Painel do Magnific > API keys (magnific.com/user/organization/api-keys). Gasta os créditos do plano."),
+    campo("Chave da API do Claude", "an_key", "password", "console.anthropic.com > API keys. É cobrada à parte da assinatura do Claude."),
+    campo("Preço por imagem 1k (US$)", "preco_1k", "number", "Valor do FLUX.2 Klein em 1k na tabela de preço da API do Magnific."),
+    campo("Preço por imagem 2k (US$)", "preco_2k", "number"),
+    el("div", { class: "linha-campo" }, el("label", { class: "rotulo" }, "Contexto privado da Harmony"), inpCtx,
+      el("small", {}, ctx + " Arquivo: Product_Design\\brainstorm\\contexto_brainstorm.json no Drive.")),
+    el("div", { class: "acoes" }, el("button", { class: "bt cheio", onclick: fecharModal }, "Fechar")),
+  );
+  $("#modal").classList.remove("oculto");
+});
+
+$("#btGosto").addEventListener("click", () => {
+  const g = JSON.parse(conf.get("gosto", "[]"));
+  const caixa = $("#modalCaixa");
+  caixa.className = "caixa";
+  const exp = () => { const a = el("a", { href: URL.createObjectURL(new Blob([JSON.stringify(g, null, 1)], { type: "application/json" })), download: "gosto_brainstorm.json" }); a.click(); };
+  const imp = el("input", { type: "file", accept: ".json", onchange: async (e) => {
+    try { const n = JSON.parse(await e.target.files[0].text()); if (!Array.isArray(n)) throw 0; conf.set("gosto", JSON.stringify(n)); aviso("Gosto importado."); fecharModal(); }
+    catch { aviso("Arquivo inválido.", true); }
+  } });
+  caixa.replaceChildren(
+    el("h2", {}, "Meu gosto"),
+    el("small", {}, `${g.length} registros. Entram nas próximas sessões (os 60 mais recentes).`),
+    ...g.slice().reverse().map((x) => el("div", { class: "gosto-item" }, el("span", { class: "voto" }, x.voto === "gostei" ? "Gostei" : "Não"), ` · ${x.nome} · ${x.tema}`, x.motivo ? el("div", {}, x.motivo) : null)),
+    el("div", { class: "acoes" }, el("label", { class: "bt linha" }, "Importar", imp), el("button", { class: "bt linha", onclick: exp }, "Exportar"), el("button", { class: "bt cheio", onclick: fecharModal }, "Fechar")),
+  );
+  imp.hidden = true;
+  $("#modal").classList.remove("oculto");
+});
+
+// ---------- início ----------
+await desenharLista();
+if (!conf.get("mg_key") || !conf.get("an_key") || !conf.get("contexto")) aviso("Primeiro abra Configurações e coloque as chaves e o contexto.", false, 7000);

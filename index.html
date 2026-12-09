@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>HStudio Ideation</title>
+<link rel="stylesheet" href="style.css?v=1">
+</head>
+<body>
+<aside id="lateral">
+  <div class="marca">HStudio<span>Ideation</span></div>
+  <button id="btNova" class="bt cheio">Nova sessão</button>
+  <div id="listaSessoes"></div>
+  <div class="rodape-lateral">
+    <button id="btConfig" class="bt linha">Configurações</button>
+    <button id="btGosto" class="bt linha">Meu gosto</button>
+  </div>
+</aside>
+
+<main id="principal">
+  <section id="vazio" class="painel">
+    <h1>Brainstorm de produto</h1>
+    <p>Comece uma sessão nova à esquerda. Antes da primeira vez, abra Configurações e coloque as chaves e o contexto.</p>
+  </section>
+
+  <section id="sessao" class="painel oculto">
+    <div class="cab-sessao">
+      <input id="tema" class="tema" placeholder="Tema da sessão (ex.: poltrona baixa para área de clube)">
+      <span id="statusSessao" class="status"></span>
+    </div>
+
+    <nav class="etapas">
+      <button data-etapa="entrada" class="etapa ativa">1. Entrada</button>
+      <button data-etapa="brief" class="etapa">2. Brief</button>
+      <button data-etapa="direcoes" class="etapa">3. Direções</button>
+      <button data-etapa="galeria" class="etapa">4. Imagens</button>
+    </nav>
+
+    <div id="etapa-entrada" class="etapa-corpo">
+      <label class="rotulo">Ideias, do jeito que vier</label>
+      <textarea id="ideia" rows="7" placeholder="Fale solto: o que é, onde vai, o que gostou nas referências, o que não quer..."></textarea>
+      <label class="rotulo">Desenhos e referências</label>
+      <div id="soltar" class="soltar">Arraste imagens aqui, cole (Ctrl+V) ou <label class="link">escolha arquivos<input id="arquivos" type="file" accept="image/*" multiple hidden></label></div>
+      <div id="refs" class="refs"></div>
+      <div class="acoes">
+        <button id="btBrief" class="bt cheio">Montar brief</button>
+      </div>
+    </div>
+
+    <div id="etapa-brief" class="etapa-corpo oculto">
+      <p class="ajuda">Confira e corrija o que precisar. As direções saem deste brief.</p>
+      <div id="briefForm"></div>
+      <div class="acoes">
+        <label class="rotulo-inline">Variações por direção
+          <select id="nVar"><option>2</option><option selected>3</option></select>
+        </label>
+        <button id="btDirecoes" class="bt cheio">Gerar 3 direções</button>
+      </div>
+    </div>
+
+    <div id="etapa-direcoes" class="etapa-corpo oculto">
+      <div id="direcoes"></div>
+      <div class="barra-gerar">
+        <label class="rotulo-inline">Modo
+          <select id="modoImg">
+            <option value="folha">Folha por direção (1 imagem com as variações)</option>
+            <option value="variacao">Uma imagem por variação marcada</option>
+          </select>
+        </label>
+        <button id="btGerar" class="bt cheio">Gerar imagens</button>
+      </div>
+      <div class="rodada">
+        <label class="rotulo">Nova rodada (misturar, ajustar, ir para outro lado)</label>
+        <textarea id="feedback" rows="3" placeholder="Ex.: A2 com o pé da C1, mais baixa, sem metal"></textarea>
+        <button id="btRodada" class="bt linha">Gerar nova rodada</button>
+      </div>
+    </div>
+
+    <div id="etapa-galeria" class="etapa-corpo oculto">
+      <div id="galeria" class="galeria"></div>
+      <div class="acoes">
+        <button id="btExportar" class="bt linha">Exportar sessão (JSON)</button>
+      </div>
+    </div>
+  </section>
+</main>
+
+<div id="modal" class="modal oculto"><div class="caixa" id="modalCaixa"></div></div>
+<div id="aviso" class="aviso oculto"></div>
+
+<script type="module" src="app.js?v=1"></script>
+</body>
+</html>
