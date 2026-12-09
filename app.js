@@ -5,6 +5,8 @@ import Anthropic from "https://esm.sh/@anthropic-ai/sdk@1.18.0";
 
 const MODELO_CLAUDE = "claude-opus-5-5";
 const MG_BASE = "https://api.magnific.com/v1/ai/text-to-image/flux-2-klein";
+// Preço da tabela da API do Magnific (magnific.com/api/pricing, lido em 09/12/2026): FLUX.2 Klein US$ 0,012 em 1k e US$ 0,05 em 2k.
+const PRECO_PADRAO = { "1k": 0.012, "2k": 0.05 };
 
 // ---------- utilidades ----------
 const $ = (s) => document.querySelector(s);
@@ -212,7 +214,7 @@ async function mgGerar({ prompt, refs = [], resolucao = "1k", seed, aspect = "sq
 
 // ---------- confirmação de custo ----------
 function confirmarCusto(n, resolucao) {
-  const preco = parseFloat(conf.get(resolucao === "2k" ? "preco_2k" : "preco_1k", "")) || 0;
+  const preco = parseFloat(conf.get(resolucao === "2k" ? "preco_2k" : "preco_1k", "")) || PRECO_PADRAO[resolucao] || 0;
   return new Promise((res) => {
     const caixa = $("#modalCaixa");
     caixa.className = "caixa";
@@ -220,7 +222,7 @@ function confirmarCusto(n, resolucao) {
       el("h2", {}, "Confirmar gasto"),
       el("p", {}, `${n} imagem(ns) em ${resolucao} no Magnific (FLUX.2 Klein).`),
       preco
-        ? el("p", {}, el("b", {}, `Estimativa: ${n} × US$ ${preco.toFixed(3)} = US$ ${(n * preco).toFixed(3)}`), el("small", {}, "Preço por imagem que você colocou em Configurações. Confira no painel do Magnific se mudou."))
+        ? el("p", {}, el("b", {}, `Estimativa: ${n} × US$ ${preco.toFixed(3)} = US$ ${(n * preco).toFixed(3)}`), el("small", {}, "Preço da tabela da API do Magnific (FLUX.2 Klein, o modelo mais barato que aceita referência)."))
         : el("p", {}, el("b", {}, "Preço por imagem não configurado."), el("small", {}, "Coloque em Configurações o valor do FLUX.2 Klein que aparece em magnific.com/api/pricing.")),
       el("div", { class: "acoes" },
         el("button", { class: "bt linha", onclick: () => { fecharModal(); res(false); } }, "Cancelar"),
@@ -308,7 +310,7 @@ $("#btBrief").addEventListener("click", (e) => comBotao(e.currentTarget, async (
     `Tema: ${sessao.tema || "(sem tema)"}\nIdeias do Steph:\n${sessao.ideia || "(só imagens)"}${textoGosto()}\n\n` +
     `Monte o brief curto desta peça para o Steph confirmar. Em leitura_referencias, para cada imagem diga o que vale dela (forma, proporção, material, detalhe). ` +
     `Em perto_da_linha, diga se algo da linha atual da Harmony já está perto disso (ou "nada perto"). Em perguntas, só dúvidas reais que mudam o desenho (no máximo 3).`),
-    S_BRIEF, "medium");
+    S_BRIEF, "low");
   sessao.brief = brief;
   await salvarSessao(sessao);
   $("#statusSessao").textContent = "";
@@ -355,7 +357,7 @@ $("#btDirecoes").addEventListener("click", (e) => comBotao(e.currentTarget, asyn
   const r = await chamarClaude(conteudoComRefs(
     `Tema: ${sessao.tema}\nIdeias do Steph:\n${sessao.ideia}\n\nBrief confirmado:\n${textoBrief()}${textoGosto()}\n\n` +
     `Crie 3 direções bem diferentes entre si: A = comercial e segura (vende fácil em Miami), B = evolução da linha Harmony (cara das peças que já vendem), C = autoral, para coleção. ` +
-    instrucaoVariacoes(n)), S_DIRECOES, "high");
+    instrucaoVariacoes(n)), S_DIRECOES, "medium");
   sessao.rodadas.push({ n: sessao.rodadas.length + 1, quando: Date.now(), feedback: "", direcoes: r.direcoes });
   await salvarSessao(sessao);
   $("#statusSessao").textContent = "";
@@ -374,7 +376,7 @@ $("#btRodada").addEventListener("click", (e) => comBotao(e.currentTarget, async 
   const r = await chamarClaude(conteudoComRefs(
     `Tema: ${sessao.tema}\nBrief:\n${textoBrief()}\n\nRodadas anteriores:\n${anteriores}\n\nImagens que o Steph marcou como gostei:\n${fav || "(nenhuma)"}${textoGosto()}\n\n` +
     `Pedido do Steph para esta rodada: ${fb}\n\nCrie a nova rodada seguindo o pedido (pode ser 1, 2 ou 3 direções, o que fizer sentido). Use letras novas que não repitam as anteriores (D, E, F...). ` +
-    instrucaoVariacoes(n)), S_DIRECOES, "high");
+    instrucaoVariacoes(n)), S_DIRECOES, "medium");
   sessao.rodadas.push({ n: sessao.rodadas.length + 1, quando: Date.now(), feedback: fb, direcoes: r.direcoes });
   $("#feedback").value = "";
   await salvarSessao(sessao);
@@ -542,10 +544,9 @@ $("#btConfig").addEventListener("click", () => {
   caixa.replaceChildren(
     el("h2", {}, "Configurações"),
     el("small", {}, "Tudo aqui fica só neste navegador, neste computador. Nada vai para o GitHub."),
-    campo("Chave da API do Magnific", "mg_key", "password", "Painel do Magnific > API keys (magnific.com/user/organization/api-keys). Gasta os créditos do plano."),
-    campo("Chave da API do Claude", "an_key", "password", "console.anthropic.com > API keys. É cobrada à parte da assinatura do Claude."),
-    campo("Preço por imagem 1k (US$)", "preco_1k", "number", "Valor do FLUX.2 Klein em 1k na tabela de preço da API do Magnific."),
-    campo("Preço por imagem 2k (US$)", "preco_2k", "number"),
+    campo("1. Chave do Magnific (cole aqui)", "mg_key", "password", "Pegue em magnific.com/user/organization/api-keys > criar chave > copiar. Usa os créditos do seu plano."),
+    campo("2. Chave do Claude (cole aqui)", "an_key", "password", "Pegue em console.anthropic.com > API keys > Create key. Cobrança separada da assinatura (centavos por sessão)."),
+    el("small", {}, "Preço já configurado: FLUX.2 Klein, US$ 0,012 por imagem em 1k e US$ 0,05 em 2k (tabela da API do Magnific)."),
     el("div", { class: "linha-campo" }, el("label", { class: "rotulo" }, "Contexto privado da Harmony"), inpCtx,
       el("small", {}, ctx + " Arquivo: Product_Design\\brainstorm\\contexto_brainstorm.json no Drive.")),
     el("div", { class: "acoes" }, el("button", { class: "bt cheio", onclick: fecharModal }, "Fechar")),
