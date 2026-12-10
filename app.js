@@ -1,9 +1,10 @@
 // HStudio Ideation: brainstorm de produto pessoal.
 // Tudo fica no navegador deste computador: chaves, contexto privado, sessões e imagens (localStorage + IndexedDB).
 // Nada disso vai para o GitHub; o repositório só tem este código.
-import Anthropic from "https://esm.sh/@anthropic-ai/sdk@1.18.0";
+// O Claude roda pela assinatura do Steph: o app chama o programa local (servidor_claude.py), que usa o Claude Code deste PC.
 
-const MODELO_CLAUDE = "claude-opus-5-5";
+const LOCAL = ["127.0.0.1", "localhost"].includes(location.hostname);
+const SERVIDOR = LOCAL ? "" : "http://127.0.0.1:8766";
 const MG_BASE = "https://api.magnific.com/v1/ai/text-to-image/flux-2-klein";
 // Preço da tabela da API do Magnific (magnific.com/api/pricing, lido em 09/12/2026): FLUX.2 Klein US$ 0,012 em 1k e US$ 0,05 em 2k.
 const PRECO_PADRAO = { "1k": 0.012, "2k": 0.05 };
@@ -80,12 +81,13 @@ function novaSessao() {
   return { id: uid(), criado: Date.now(), tema: "", ideia: "", refs: [], brief: null, rodadas: [], imagens: [], marcadas: [] };
 }
 
-// ---------- Claude ----------
-function clienteClaude() {
-  const apiKey = conf.get("an_key");
-  if (!apiKey) throw new Error("Falta a chave da API do Claude (Configurações).");
-  // App pessoal: a chave fica só no navegador deste computador.
-  return new Anthropic({ apiKey, dangerouslyAllowBrowser: true });
+// ---------- Claude (assinatura, pelo programa local) ----------
+const MSG_SEM_SERVIDOR = "O programa do Claude não está aberto neste PC. Abra o \"HStudio Ideation.bat\" (Product_Design\\brainstorm).";
+async function statusServidor() {
+  try {
+    const r = await fetch(SERVIDOR + "/status", { cache: "no-store" });
+    return r.ok ? await r.json() : null;
+  } catch { return null; }
 }
 
 const REGRAS = `Você é o product designer sênior da Harmony Luxury Furniture (HStudio Miami): mobiliário residencial de alto padrão para o mercado de luxo da Flórida (condos e casas grandes, designers de interiores), fabricado no Brasil.
@@ -100,16 +102,6 @@ Regras que não mudam:
 - Escrever em português do Brasil, frases simples e diretas, sem jargão de marketing. Os prompts de imagem em inglês.
 - Prompt de imagem por variação: foto de estúdio de UMA peça, centralizada, vista 3/4 frontal, fundo branco infinito, luz suave difusa, materiais realistas, sem pessoas, sem texto, sem logo. Descrever forma, proporção, material e acabamento com precisão (é isso que guia a imagem).`;
 
-function blocoContexto() {
-  const raw = conf.get("contexto");
-  if (!raw) return null;
-  try {
-    const c = JSON.parse(raw);
-    const txt = (c.blocos || []).map((b) => `### ${b.titulo}\n${b.texto}`).join("\n\n");
-    return `Contexto privado da Harmony (gerado em ${c.gerado_em || "?"}):\n\n${txt}`;
-  } catch { return null; }
-}
-
 function textoGosto() {
   const g = JSON.parse(conf.get("gosto", "[]"));
   if (!g.length) return "";
@@ -119,24 +111,17 @@ function textoGosto() {
 }
 
 async function chamarClaude(conteudoUsuario, schema, esforco = "medium") {
-  const client = clienteClaude();
-  const system = [{ type: "text", text: REGRAS }];
-  const ctx = blocoContexto();
-  if (ctx) system.push({ type: "text", text: ctx, cache_control: { type: "ephemeral" } });
-  const stream = client.beta.messages.stream({
-    model: MODELO_CLAUDE,
-    max_tokens: 32000,
-    betas: ["server-side-fallback-2026-07-01"],
-    fallbacks: "default",
-    system,
-    output_config: { effort: esforco, format: { type: "json_schema", schema } },
-    messages: [{ role: "user", content: conteudoUsuario }],
-  });
-  const resp = await stream.finalMessage();
-  if (resp.stop_reason === "refusal") throw new Error("O modelo recusou o pedido" + (resp.stop_details?.explanation ? `: ${resp.stop_details.explanation}` : "."));
-  if (resp.stop_reason === "max_tokens") throw new Error("A resposta passou do tamanho máximo. Tente com menos variações.");
-  const texto = resp.content.filter((b) => b.type === "text").map((b) => b.text).join("");
-  try { return JSON.parse(texto); } catch { throw new Error("A resposta veio fora do formato. Tente de novo."); }
+  // O contexto privado (contexto_brainstorm.json) é lido do Drive pelo programa local a cada pedido.
+  let r;
+  try {
+    r = await fetch(SERVIDOR + "/claude", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ system: REGRAS, content: conteudoUsuario, schema, effort: esforco }),
+    });
+  } catch { throw new Error(MSG_SEM_SERVIDOR); }
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.erro || `Erro ${r.status} no programa do Claude.`);
+  return j.resultado;
 }
 
 function conteudoComRefs(textoFinal) {
@@ -535,20 +520,18 @@ $("#btConfig").addEventListener("click", () => {
     el("label", { class: "rotulo" }, rot),
     el("input", { type: tipo, value: conf.get(k), onchange: (e) => conf.set(k, e.target.value.trim()) }),
     dica ? el("small", {}, dica) : null);
-  const ctx = (() => { try { const c = JSON.parse(conf.get("contexto")); return `Carregado: ${c.blocos.length} blocos, gerado em ${c.gerado_em}.`; } catch { return "Nenhum contexto carregado."; } })();
-  const inpCtx = el("input", { type: "file", accept: ".json", onchange: async (e) => {
-    const t = await e.target.files[0].text();
-    try { const c = JSON.parse(t); if (!c.blocos) throw 0; conf.set("contexto", t); aviso("Contexto carregado."); fecharModal(); }
-    catch { aviso("Esse arquivo não é o contexto do brainstorm.", true); }
-  } });
+  const stClaude = el("small", {}, "Verificando...");
+  statusServidor().then((s) => {
+    stClaude.textContent = !s ? MSG_SEM_SERVIDOR
+      : !s.claude ? "Programa aberto, mas o Claude Code não foi encontrado neste PC."
+      : `Conectado à sua assinatura do Claude (Claude Code deste PC). Contexto da Harmony: ${s.contexto ? `${s.contexto.blocos} blocos, gerado em ${s.contexto.gerado_em}` : "arquivo não encontrado"}.`;
+  });
   caixa.replaceChildren(
     el("h2", {}, "Configurações"),
     el("small", {}, "Tudo aqui fica só neste navegador, neste computador. Nada vai para o GitHub."),
-    campo("1. Chave do Magnific (cole aqui)", "mg_key", "password", "Pegue em magnific.com/user/organization/api-keys > criar chave > copiar. Usa os créditos do seu plano."),
-    campo("2. Chave do Claude (cole aqui)", "an_key", "password", "Pegue em console.anthropic.com > API keys > Create key. Cobrança separada da assinatura (centavos por sessão)."),
+    campo("Chave do Magnific (cole aqui)", "mg_key", "password", "Pegue em magnific.com/user/organization/api-keys > criar chave > copiar. Usa os créditos do seu plano."),
     el("small", {}, "Preço já configurado: FLUX.2 Klein, US$ 0,012 por imagem em 1k e US$ 0,05 em 2k (tabela da API do Magnific)."),
-    el("div", { class: "linha-campo" }, el("label", { class: "rotulo" }, "Contexto privado da Harmony"), inpCtx,
-      el("small", {}, ctx + " Arquivo: Product_Design\\brainstorm\\contexto_brainstorm.json no Drive.")),
+    el("div", { class: "linha-campo" }, el("label", { class: "rotulo" }, "Claude"), stClaude),
     el("div", { class: "acoes" }, el("button", { class: "bt cheio", onclick: fecharModal }, "Fechar")),
   );
   $("#modal").classList.remove("oculto");
@@ -575,4 +558,7 @@ $("#btGosto").addEventListener("click", () => {
 
 // ---------- início ----------
 await desenharLista();
-if (!conf.get("mg_key") || !conf.get("an_key") || !conf.get("contexto")) aviso("Primeiro abra Configurações e coloque as chaves e o contexto.", false, 7000);
+statusServidor().then((s) => {
+  if (!s) aviso(MSG_SEM_SERVIDOR, true, 9000);
+  else if (!conf.get("mg_key")) aviso("Falta só a chave do Magnific (Configurações).", false, 7000);
+});
