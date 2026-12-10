@@ -116,12 +116,17 @@ function textoGosto() {
 async function chamarClaude(conteudoUsuario, schema, esforco = "medium") {
   // O contexto privado (contexto_brainstorm.json) é lido do Drive pelo programa local a cada pedido.
   let r;
-  try {
-    r = await fetch(SERVIDOR + "/claude", {
-      method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ system: REGRAS, content: conteudoUsuario, schema, effort: esforco }),
-    });
-  } catch { throw new Error(MSG_SEM_SERVIDOR); }
+  const pedir = () => fetch(SERVIDOR + "/claude", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ system: REGRAS, content: conteudoUsuario, schema, effort: esforco }),
+  });
+  try { r = await pedir(); } catch {
+    // Conexão caiu no meio (programa reiniciado): se ele já voltou, tenta de novo sozinho uma vez.
+    await sleep(2500);
+    if (!(await statusServidor())) throw new Error(MSG_SEM_SERVIDOR);
+    aviso("A conexão com o programa do Claude caiu no meio. Tentando de novo...", false, 6000);
+    try { r = await pedir(); } catch { throw new Error(MSG_SEM_SERVIDOR); }
+  }
   const j = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(j.erro || `Erro ${r.status} no programa do Claude.`);
   return j.resultado;
@@ -130,8 +135,14 @@ async function chamarClaude(conteudoUsuario, schema, esforco = "medium") {
 function conteudoComRefs(textoFinal) {
   const partes = [];
   sessao.refs.forEach((r, i) => {
-    partes.push({ type: "text", text: `Imagem ${i + 1} (${r.tipo})${r.nota ? `: ${r.nota}` : ""}` });
-    partes.push({ type: "image", source: { type: "base64", media_type: "image/jpeg", data: b64(r.dataUrl) } });
+    let t = `Imagem ${i + 1} (${r.tipo})${r.nota ? `: ${r.nota}` : ""}`;
+    if (r.link) {
+      t += `\nVeio de um link que o Steph colou: ${r.link}` +
+        (r.titulo ? `\nTítulo da página: ${r.titulo}` : "") + (r.descricao ? `\nDescrição da página: ${r.descricao}` : "") +
+        (r.dataUrl ? "" : "\n(a página não deu imagem; use o título e a descrição, sem inventar o que não está escrito)");
+    }
+    partes.push({ type: "text", text: t });
+    if (r.dataUrl) partes.push({ type: "image", source: { type: "base64", media_type: "image/jpeg", data: b64(r.dataUrl) } });
   });
   partes.push({ type: "text", text: textoFinal });
   return partes;
@@ -254,6 +265,7 @@ async function desenharLista() {
 
 function abrirSessao(s) {
   sessao = s;
+  s.refs.forEach((r) => { if (r.lendo) { delete r.lendo; r.erro = r.erro || "Não terminou de abrir"; } });
   $("#vazio").classList.add("oculto");
   $("#sessao").classList.remove("oculto");
   $("#tema").value = s.tema;
@@ -271,7 +283,7 @@ document.querySelectorAll(".etapa").forEach((b) => b.addEventListener("click", (
 
 $("#btNova").addEventListener("click", async () => { const s = novaSessao(); await salvarSessao(s); abrirSessao(s); $("#tema").focus(); });
 $("#tema").addEventListener("change", async () => { sessao.tema = $("#tema").value.trim(); await salvarSessao(sessao); desenharLista(); });
-$("#ideia").addEventListener("change", async () => { sessao.ideia = $("#ideia").value; await salvarSessao(sessao); });
+$("#ideia").addEventListener("change", async () => { sessao.ideia = $("#ideia").value; await salvarSessao(sessao); adicionarLinks(acharLinks(sessao.ideia)); });
 
 // ---------- entrada: referências ----------
 async function adicionarArquivos(files) {
@@ -282,22 +294,73 @@ async function adicionarArquivos(files) {
   await salvarSessao(sessao); desenharRefs();
 }
 $("#arquivos").addEventListener("change", (e) => adicionarArquivos(e.target.files));
+
+// ---------- entrada: links (o programa local abre a página e traz foto, título e descrição) ----------
+const RE_URL = /\bhttps?:\/\/[^\s<>"'()]+[^\s<>"'().,;:!?]/gi;
+const acharLinks = (txt) => [...new Set((txt || "").match(RE_URL) || [])];
+async function adicionarLinks(urls) {
+  const novos = urls.filter((u) => !sessao.refs.some((r) => r.link === u));
+  if (!novos.length) return;
+  const s = sessao;
+  const itens = novos.map((u) => ({ id: uid(), tipo: "referência", nota: "", dataUrl: null, link: u, titulo: "", descricao: "", lendo: true }));
+  s.refs.push(...itens);
+  desenharRefs();
+  await Promise.all(itens.map(async (r) => {
+    try {
+      let resp;
+      try {
+        resp = await fetch(SERVIDOR + "/link", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ url: r.link }) });
+      } catch { throw new Error(MSG_SEM_SERVIDOR); }
+      const j = await resp.json().catch(() => ({}));
+      if (!resp.ok) throw new Error(j.erro || `Erro ${resp.status} ao abrir o link.`);
+      r.titulo = j.titulo || ""; r.descricao = j.descricao || ""; r.site = j.site || "";
+      if (j.imagem) {
+        const bin = Uint8Array.from(atob(j.imagem), (c) => c.charCodeAt(0));
+        try { r.dataUrl = await arquivoParaDataUrl(new Blob([bin], { type: j.mime || "image/jpeg" })); } catch { r.dataUrl = null; }
+      }
+      if (!r.dataUrl) aviso(`O link ${r.site || ""} não trouxe imagem. Fica o título e a descrição; se quiser, cole a foto.`, false, 6000);
+    } catch (e) {
+      r.erro = e.message || String(e);
+      aviso(r.erro, true, 7000);
+    } finally { delete r.lendo; }
+  }));
+  if (sessao === s) { await salvarSessao(s); desenharRefs(); }
+  else await salvarSessao(s);
+}
+$("#btLink").addEventListener("click", () => { const v = $("#campoLink"); const us = acharLinks(v.value) ; if (!us.length && v.value.trim()) { aviso("Isso não parece um link (precisa começar com http).", true); return; } adicionarLinks(us); v.value = ""; });
+$("#campoLink").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); $("#btLink").click(); } });
 const zona = $("#soltar");
 zona.addEventListener("dragover", (e) => { e.preventDefault(); zona.classList.add("sobre"); });
 zona.addEventListener("dragleave", () => zona.classList.remove("sobre"));
-zona.addEventListener("drop", (e) => { e.preventDefault(); zona.classList.remove("sobre"); adicionarArquivos(e.dataTransfer.files); });
+zona.addEventListener("drop", (e) => {
+  e.preventDefault(); zona.classList.remove("sobre");
+  if ([...e.dataTransfer.files].some((f) => f.type.startsWith("image/"))) { adicionarArquivos(e.dataTransfer.files); return; }
+  const us = acharLinks(e.dataTransfer.getData("text/uri-list") + "\n" + e.dataTransfer.getData("text/plain"));
+  if (us.length) adicionarLinks(us);
+});
 document.addEventListener("paste", (e) => {
   if (!sessao || $("#etapa-entrada").classList.contains("oculto")) return;
   const fs = [...e.clipboardData.items].filter((i) => i.type.startsWith("image/")).map((i) => i.getAsFile());
-  if (fs.length) adicionarArquivos(fs);
+  if (fs.length) { adicionarArquivos(fs); return; }
+  if (e.target.id === "campoLink") return; // o campo de link trata sozinho
+  const us = acharLinks(e.clipboardData.getData("text/plain"));
+  if (!us.length) return;
+  const campoTexto = ["TEXTAREA", "INPUT"].includes(e.target.tagName);
+  // Colou só o link fora do texto da ideia: vira referência. Dentro do texto: o texto fica e o link também vira referência.
+  if (campoTexto && e.target.id !== "ideia") return;
+  adicionarLinks(us);
 });
 
 function desenharRefs() {
   $("#refs").replaceChildren(...sessao.refs.map((r, i) => {
     const sel = el("select", { onchange: async (e) => { r.tipo = e.target.value; await salvarSessao(sessao); } },
       ...["desenho", "referência", "material", "ambiente"].map((t) => el("option", t === r.tipo ? { selected: "" } : {}, t)));
-    return el("div", { class: "ref" },
-      el("img", { src: r.dataUrl }),
+    const capa = r.dataUrl ? el("img", { src: r.dataUrl })
+      : el("div", { class: "sem-img" }, r.lendo ? "Abrindo o link..." : r.erro ? "Não abriu o link" : (r.titulo || "Link sem imagem"));
+    const fonte = r.link ? el("a", { class: "fonte-link", href: r.link, target: "_blank", rel: "noopener", title: r.titulo || r.link },
+      (r.site || (() => { try { return new URL(r.link).hostname; } catch { return r.link; } })()).replace(/^www\./, "") + (r.titulo && r.dataUrl ? " · " + r.titulo : "")) : null;
+    return el("div", { class: "ref" + (r.link ? " de-link" : "") },
+      capa, fonte,
       el("span", { class: "num" }, i + 1),
       el("button", { class: "tirar", title: "Tirar", onclick: async () => { sessao.refs.splice(i, 1); await salvarSessao(sessao); desenharRefs(); } }, "×"),
       sel,
@@ -314,7 +377,9 @@ async function comBotao(bt, fn) {
 
 $("#btBrief").addEventListener("click", (e) => comBotao(e.currentTarget, async () => {
   sessao.tema = $("#tema").value.trim(); sessao.ideia = $("#ideia").value;
-  if (!sessao.ideia.trim() && !sessao.refs.length) throw new Error("Escreva a ideia ou coloque pelo menos uma imagem.");
+  await adicionarLinks(acharLinks(sessao.ideia));
+  if (sessao.refs.some((r) => r.lendo)) throw new Error("Ainda estou abrindo os links. Espere uns segundos e clique de novo.");
+  if (!sessao.ideia.trim() && !sessao.refs.length) throw new Error("Escreva a ideia ou coloque pelo menos uma imagem ou link.");
   $("#statusSessao").textContent = "Lendo ideias e referências...";
   const brief = await chamarClaude(conteudoComRefs(
     `Tema: ${sessao.tema || "(sem tema)"}\nIdeias do Steph:\n${sessao.ideia || "(só imagens)"}${textoGosto()}\n\n` +

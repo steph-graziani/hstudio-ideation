@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex, nofollow">
 <title>HStudio Ideation</title>
-<link rel="stylesheet" href="style.css?v=4">
+<link rel="stylesheet" href="style.css?v=5">
 </head>
 <body>
 <aside id="lateral">
@@ -40,8 +40,10 @@
     <div id="etapa-entrada" class="etapa-corpo">
       <label class="rotulo">Ideias, do jeito que vier</label>
       <textarea id="ideia" rows="7" placeholder="Fale solto: o que é, onde vai, o que gostou nas referências, o que não quer..."></textarea>
-      <label class="rotulo">Desenhos e referências</label>
-      <div id="soltar" class="soltar">Arraste imagens aqui, cole (Ctrl+V) ou <label class="link">escolha arquivos<input id="arquivos" type="file" accept="image/*" multiple hidden></label></div>
+      <label class="rotulo">Desenhos, referências e links</label>
+      <div id="soltar" class="soltar">Arraste imagens ou links aqui, cole (Ctrl+V) ou <label class="link">escolha arquivos<input id="arquivos" type="file" accept="image/*" multiple hidden></label>
+        <div class="linha-link"><input id="campoLink" type="text" placeholder="Cole um link (site da marca, Instagram, Pinterest, matéria...)"><button id="btLink" class="bt linha" type="button">Adicionar link</button></div>
+      </div>
       <div id="refs" class="refs"></div>
       <div class="acoes">
         <button id="btBrief" class="bt cheio">Montar brief</button>
@@ -89,6 +91,6 @@
 <div id="modal" class="modal oculto"><div class="caixa" id="modalCaixa"></div></div>
 <div id="aviso" class="aviso oculto"></div>
 
-<script type="module" src="app.js?v=5"></script>
+<script type="module" src="app.js?v=7"></script>
 </body>
 </html>
