@@ -96,3 +96,14 @@ details.prompt textarea{font-size:12px;margin-top:4px}
 @keyframes gira{to{transform:rotate(360deg)}}
 .gosto-item{border-bottom:1px solid var(--claro);padding:8px 0;font-size:13px}
 .gosto-item .voto{font-weight:500}
+/* Olhar estético e crítica (10/12) */
+.direcao .olhar{background:var(--branco);border-left:3px solid var(--areia);padding:10px 14px;margin:0 0 14px;font-size:14px;line-height:1.45}
+.direcao .olhar b,.lente b{font-weight:500}
+.lente{margin-bottom:3px;line-height:1.4}
+.critica{margin:8px 0;padding:8px 10px;background:var(--fundo);border-radius:6px;font-size:12.5px;line-height:1.45}
+.critica summary{cursor:pointer;margin-bottom:4px}
+.critica.segue{border-left:3px solid #8a9a7b}
+.critica.ajusta{border-left:3px solid var(--areia)}
+.critica.descarta{border-left:3px solid #a07a6a}
+.critica ul{margin:2px 0 4px 18px;padding:0}
+.critica div{margin-top:3px}

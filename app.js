@@ -93,6 +93,9 @@ async function statusServidor() {
 const REGRAS = `Você é o product designer sênior da Harmony Luxury Furniture (HStudio Miami): mobiliário residencial de alto padrão para o mercado de luxo da Flórida (condos e casas grandes, designers de interiores), fabricado no Brasil.
 Seu trabalho aqui é brainstorm de produto com o Steph, que lidera o produto: ele traz ideias soltas, desenhos e referências; você devolve direções coerentes, bem embasadas e diferentes entre si.
 
+Você pensa como diretor criativo, com olho estético refinado, e não só com números. Toda proposta e toda crítica passa pelas lentes do "Olhar estético da Harmony" (no contexto): silhueta, proporção, peso visual e apoio, linha e transição, material, detalhe assinatura, escala e lugar no condo de Miami, conforto, viabilidade com o fornecedor e originalidade. Use os alertas vermelhos desse guia para cortar ideia fraca. Seja exigente: prefira uma ideia forte e limpa a várias ideias brigando na mesma peça.
+As tendências do Radar (no contexto, com veredito apostar/adaptar/observar/não) e a leitura de Miami entram na conversa: quando uma direção usar uma tendência, cite pelo nome e respeite o veredito e o "porque"; não use o que o Radar marcou como "não".
+
 Regras que não mudam:
 - Nunca inventar medida, preço, prazo ou regra de fornecedor. Toda medida sai com a origem: "guideline Harmony", "ergonomia (fonte)", "referência" ou "proposta minha - a validar". Medidas em cm redondos e em polegadas.
 - Guideline interno da Harmony vem antes de ergonomia; ergonomia antes de benchmark.
@@ -138,10 +141,12 @@ function conteudoComRefs(textoFinal) {
 const S_STR = { type: "string" };
 const S_BRIEF = {
   type: "object", additionalProperties: false,
-  required: ["tipologia", "porque_existe", "leitura_referencias", "preco_fornecedor", "fica_de_fora", "perto_da_linha", "perguntas"],
+  required: ["tipologia", "porque_existe", "direcao_estetica", "tendencias_radar", "leitura_referencias", "preco_fornecedor", "fica_de_fora", "perto_da_linha", "perguntas"],
   properties: {
     tipologia: S_STR,
     porque_existe: S_STR,
+    direcao_estetica: S_STR,
+    tendencias_radar: S_STR,
     leitura_referencias: { type: "array", items: { type: "object", additionalProperties: false, required: ["imagem", "o_que_vale"], properties: { imagem: { type: "integer" }, o_que_vale: S_STR } } },
     preco_fornecedor: S_STR,
     fica_de_fora: S_STR,
@@ -151,9 +156,16 @@ const S_BRIEF = {
 };
 const S_VAR = {
   type: "object", additionalProperties: false,
-  required: ["id", "nome", "conceito", "porque_miami", "medidas", "material", "fornecedor_provavel", "risco", "prompt_en", "refs"],
+  required: ["id", "nome", "conceito", "leitura_estetica", "porque_miami", "tendencias", "medidas", "material", "fornecedor_provavel", "viabilidade", "risco", "perto_de", "prompt_en", "refs"],
   properties: {
     id: S_STR, nome: S_STR, conceito: S_STR, porque_miami: S_STR,
+    leitura_estetica: {
+      type: "object", additionalProperties: false,
+      required: ["silhueta", "proporcao", "peso_visual", "material", "detalhe_assinatura"],
+      properties: { silhueta: S_STR, proporcao: S_STR, peso_visual: S_STR, material: S_STR, detalhe_assinatura: S_STR },
+    },
+    tendencias: { type: "array", items: S_STR },
+    viabilidade: S_STR, perto_de: S_STR,
     medidas: { type: "array", items: { type: "object", additionalProperties: false, required: ["item", "valor", "origem"], properties: { item: S_STR, valor: S_STR, origem: S_STR } } },
     material: S_STR, fornecedor_provavel: S_STR, risco: S_STR, prompt_en: S_STR,
     refs: { type: "array", items: { type: "integer" } },
@@ -166,10 +178,23 @@ const S_DIRECOES = {
       type: "array",
       items: {
         type: "object", additionalProperties: false,
-        required: ["letra", "nome", "eixo", "conceito", "prompt_folha_en", "variacoes"],
-        properties: { letra: S_STR, nome: S_STR, eixo: S_STR, conceito: S_STR, prompt_folha_en: S_STR, variacoes: { type: "array", items: S_VAR } },
+        required: ["letra", "nome", "eixo", "conceito", "olhar", "prompt_folha_en", "variacoes"],
+        properties: { letra: S_STR, nome: S_STR, eixo: S_STR, conceito: S_STR, olhar: S_STR, prompt_folha_en: S_STR, variacoes: { type: "array", items: S_VAR } },
       },
     },
+  },
+};
+const S_CRITICA = {
+  type: "object", additionalProperties: false,
+  required: ["decisao", "veredito", "funciona", "mudaria", "proporcao", "viabilidade", "perto_de", "tendencias", "prompt_ajustado_en"],
+  properties: {
+    decisao: { type: "string", enum: ["segue", "ajusta", "descarta"] },
+    veredito: S_STR,
+    funciona: { type: "array", items: S_STR },
+    mudaria: { type: "array", items: S_STR },
+    proporcao: S_STR, viabilidade: S_STR, perto_de: S_STR,
+    tendencias: { type: "array", items: S_STR },
+    prompt_ajustado_en: S_STR,
   },
 };
 
@@ -294,7 +319,9 @@ $("#btBrief").addEventListener("click", (e) => comBotao(e.currentTarget, async (
   const brief = await chamarClaude(conteudoComRefs(
     `Tema: ${sessao.tema || "(sem tema)"}\nIdeias do Steph:\n${sessao.ideia || "(só imagens)"}${textoGosto()}\n\n` +
     `Monte o brief curto desta peça para o Steph confirmar. Em leitura_referencias, para cada imagem diga o que vale dela (forma, proporção, material, detalhe). ` +
-    `Em perto_da_linha, diga se algo da linha atual da Harmony já está perto disso (ou "nada perto"). Em perguntas, só dúvidas reais que mudam o desenho (no máximo 3).`),
+    `Em perto_da_linha, diga se algo da linha atual da Harmony já está perto disso (ou "nada perto"). Em perguntas, só dúvidas reais que mudam o desenho (no máximo 3). ` +
+    `Em direcao_estetica, a leitura de diretor criativo: qual deve ser a ideia de forma da peça, o clima, o material protagonista e o que evitar, pelas lentes do Olhar estético. ` +
+    `Em tendencias_radar, quais tendências do Radar conversam com isso (nome + veredito) e quais não usar.`),
     S_BRIEF, "low");
   sessao.brief = brief;
   await salvarSessao(sessao);
@@ -303,7 +330,8 @@ $("#btBrief").addEventListener("click", (e) => comBotao(e.currentTarget, async (
 }));
 
 const CAMPOS_BRIEF = [
-  ["tipologia", "Tipologia"], ["porque_existe", "Por que existe"], ["preco_fornecedor", "Preço e fornecedor provável"],
+  ["tipologia", "Tipologia"], ["porque_existe", "Por que existe"], ["direcao_estetica", "Direção estética"],
+  ["tendencias_radar", "Tendências do Radar"], ["preco_fornecedor", "Preço e fornecedor provável"],
   ["fica_de_fora", "O que fica de fora"], ["perto_da_linha", "Perto da nossa linha"],
 ];
 function desenharBrief() {
@@ -324,7 +352,9 @@ function desenharBrief() {
 function textoBrief() {
   const b = sessao.brief;
   return [
-    `Tipologia: ${b.tipologia}`, `Por que existe: ${b.porque_existe}`, `Preço e fornecedor: ${b.preco_fornecedor}`,
+    `Tipologia: ${b.tipologia}`, `Por que existe: ${b.porque_existe}`,
+    `Direção estética: ${b.direcao_estetica || ""}`, `Tendências do Radar: ${b.tendencias_radar || ""}`,
+    `Preço e fornecedor: ${b.preco_fornecedor}`,
     `Fica de fora: ${b.fica_de_fora}`, `Perto da linha: ${b.perto_da_linha}`,
     `O que vale nas referências:\n${(b.leitura_referencias || []).map((r) => `- imagem ${r.imagem}: ${r.o_que_vale}`).join("\n")}`,
     `Perguntas/respostas:\n${(b.perguntas || []).join("\n")}`,
@@ -333,7 +363,12 @@ function textoBrief() {
 const instrucaoVariacoes = (n) =>
   `Cada direção tem ${n} variações. ids das variações = letra da direção + número (A1, A2...). ` +
   `refs = números das imagens do Steph que devem guiar a imagem daquela variação (no máximo 4, pode ser vazio). ` +
-  `prompt_folha_en = um prompt único que mostra as ${n} variações da direção lado a lado, mesma escala, fundo branco infinito, luz de estúdio, sem texto e sem rótulos, descrevendo cada peça da esquerda para a direita.`;
+  `prompt_folha_en = um prompt único que mostra as ${n} variações da direção lado a lado, mesma escala, fundo branco infinito, luz de estúdio, sem texto e sem rótulos, descrevendo cada peça da esquerda para a direita. ` +
+  `olhar = a leitura de diretor criativo da direção em 2 ou 3 frases (a ideia de forma, por que funciona em Miami, o cuidado principal). ` +
+  `Em cada variação: leitura_estetica pelas lentes (silhueta, proporção como relação e não só número, peso visual e apoio, material protagonista, detalhe assinatura); ` +
+  `tendencias = tendências do Radar usadas, "nome (veredito)", pode ser vazio; viabilidade = fornecedor, limite que pesa e custo relativo sem inventar preço; ` +
+  `perto_de = peça nossa ou de concorrente mais próxima e por que esta é diferente (ou "nada perto"). ` +
+  `Variações da mesma direção mudam de verdade (proporção, apoio ou material), não só de medida. Corte qualquer ideia que bata num alerta vermelho do Olhar estético.`;
 
 $("#btDirecoes").addEventListener("click", (e) => comBotao(e.currentTarget, async () => {
   if (!sessao.brief) throw new Error("Monte o brief primeiro.");
@@ -380,6 +415,7 @@ function desenharDirecoes() {
         el("div", { class: "eixo" }, `${d.letra} · ${d.eixo}`),
         el("h2", {}, d.nome),
         el("p", { class: "conceito" }, d.conceito),
+        d.olhar ? el("p", { class: "olhar" }, el("b", {}, "Olhar: "), d.olhar) : null,
         el("div", { class: "variacoes" }, ...d.variacoes.map((v) => cardVariacao(v))),
         el("details", { class: "prompt" }, el("summary", {}, "Prompt da folha (editável)"),
           el("textarea", { rows: 4, onchange: async (e) => { d.prompt_folha_en = e.target.value; await salvarSessao(sessao); } }, d.prompt_folha_en)),
@@ -403,12 +439,20 @@ function cardVariacao(v) {
     el("h3", {}, v.nome),
     el("div", {}, v.conceito),
     el("dl", {},
+      ...(v.leitura_estetica ? [
+        el("dt", {}, "Leitura estética"),
+        el("dd", {}, ...[["Silhueta", "silhueta"], ["Proporção", "proporcao"], ["Peso visual", "peso_visual"], ["Material", "material"], ["Assinatura", "detalhe_assinatura"]]
+          .map(([r, k]) => el("div", { class: "lente" }, el("b", {}, r + ": "), v.leitura_estetica[k]))),
+      ] : []),
       el("dt", {}, "Por que em Miami"), el("dd", {}, v.porque_miami),
+      ...(v.tendencias?.length ? [el("dt", {}, "Radar"), el("dd", {}, v.tendencias.join(" · "))] : []),
       el("dt", {}, "Medidas"), el("dd", {}, ...v.medidas.map((m) => el("div", { class: "medida" }, `${m.item}: ${m.valor} `,
         el("span", { class: "origem" + (/validar|proposta/i.test(m.origem) ? " validar" : "") }, `(${m.origem})`)))),
       el("dt", {}, "Material"), el("dd", {}, v.material),
       el("dt", {}, "Fornecedor provável"), el("dd", {}, v.fornecedor_provavel),
+      ...(v.viabilidade ? [el("dt", {}, "Viabilidade"), el("dd", {}, v.viabilidade)] : []),
       el("dt", {}, "Risco"), el("dd", {}, v.risco),
+      ...(v.perto_de ? [el("dt", {}, "Perto de"), el("dd", {}, v.perto_de)] : []),
       el("dt", {}, "Referências usadas"), el("dd", {}, v.refs.length ? v.refs.map((n) => "imagem " + n).join(", ") : "nenhuma")),
     el("details", { class: "prompt" }, el("summary", {}, "Prompt da imagem (editável)"),
       el("textarea", { rows: 4, onchange: async (e) => { v.prompt_en = e.target.value; await salvarSessao(sessao); } }, v.prompt_en)),
@@ -476,15 +520,63 @@ function desenharGaleria() {
       corpo,
       el("div", { class: "info" },
         el("b", {}, it.nome), el("div", {}, `${it.resolucao} · ${new Date(it.quando).toLocaleString("pt-BR")}${it.nRefs ? ` · ${it.nRefs} ref.` : ""}`),
+        it.critica ? blocoCritica(it.critica) : null,
         el("input", { type: "text", placeholder: "Por quê? (entra no seu gosto)", value: it.motivo || "", onchange: async (e) => { it.motivo = e.target.value; if (it.voto) registrarGosto(it, it.voto); await salvarSessao(sessao); } }),
         el("div", { class: "botoes" },
           el("button", { class: "bt mini " + (it.voto === "gostei" ? "cheio" : "linha"), onclick: () => votar("gostei") }, "Gostei"),
           el("button", { class: "bt mini " + (it.voto === "nao" ? "cheio" : "linha"), onclick: () => votar("nao") }, "Não"),
+          it.status === "ok" ? el("button", { class: "bt mini linha", title: "Leitura de diretor criativo desta imagem (usa a assinatura do Claude)", onclick: (e) => comBotao(e.currentTarget, () => criticar(it)) }, it.critica ? "Criticar de novo" : "Crítica") : null,
+          it.critica?.prompt_ajustado_en ? el("button", { class: "bt mini linha", title: "Gera de novo com os ajustes da crítica (Magnific)", onclick: () => gerarAjuste(it) }, "Gerar ajuste") : null,
           it.status === "ok" ? el("button", { class: "bt mini linha", onclick: () => altaResolucao(it) }, "Alta (2k)") : null,
           it.status === "ok" ? el("a", { class: "bt mini linha", href: src, download: nomeArquivo(it), target: "_blank" }, "Baixar") : null,
         )),
     );
   }));
+}
+
+// ---------- crítica de diretor criativo (olha a imagem gerada) ----------
+function blocoCritica(c) {
+  const rot = { segue: "Segue", ajusta: "Ajusta", descarta: "Descarta" }[c.decisao] || c.decisao;
+  return el("details", { class: "critica " + c.decisao, open: "" },
+    el("summary", {}, el("b", {}, rot), " · ", c.veredito),
+    c.funciona?.length ? el("div", {}, el("b", {}, "Funciona: "), c.funciona.join(" · ")) : null,
+    c.mudaria?.length ? el("div", {}, el("b", {}, "Eu mudaria: "), el("ul", {}, ...c.mudaria.map((m) => el("li", {}, m)))) : null,
+    el("div", {}, el("b", {}, "Proporção: "), c.proporcao),
+    el("div", {}, el("b", {}, "Viabilidade: "), c.viabilidade),
+    el("div", {}, el("b", {}, "Perto de: "), c.perto_de),
+    c.tendencias?.length ? el("div", {}, el("b", {}, "Radar: "), c.tendencias.join(" · ")) : null,
+  );
+}
+
+async function criticar(it) {
+  const img = it.dataUrl || (it.url ? await urlParaDataUrl(it.url) : null);
+  if (!img) throw new Error("Não consegui ler esta imagem (o link do Magnific pode ter expirado).");
+  const v = it.varId ? todasVariacoes().find((x) => x.id === it.varId) : null;
+  const d = todasDirecoes().find((x) => x.letra === it.letra);
+  const descricao = v
+    ? `Variação ${v.id} ${v.nome}: ${v.conceito}\nMaterial: ${v.material}\nMedidas propostas: ${v.medidas.map((m) => `${m.item} ${m.valor} (${m.origem})`).join("; ")}`
+    : `Folha da direção ${d?.letra} ${d?.nome}: ${d?.conceito}`;
+  const partes = conteudoComRefs("").slice(0, -1);
+  partes.push({ type: "text", text: "IMAGEM GERADA PARA CRITICAR:" });
+  partes.push({ type: "image", source: { type: "base64", media_type: "image/jpeg", data: b64(img) } });
+  partes.push({ type: "text", text:
+    `Tema: ${sessao.tema}\n${sessao.brief ? `Brief:\n${textoBrief()}\n\n` : ""}O que se pretendia:\n${descricao}\n\nPrompt usado: ${it.prompt}${textoGosto()}\n\n` +
+    `Faça a crítica desta imagem como diretor criativo da Harmony, olhando o que está NA IMAGEM (não o que o texto prometia), pelas lentes e alertas do Olhar estético. ` +
+    `Seja exigente e concreto: proporção como relação entre as partes (base x tampo, cheio x vazio, assento x encosto), peso visual e apoio, transições, material e detalhe. ` +
+    `decisao: segue, ajusta ou descarta. veredito: uma frase. funciona: até 3 pontos. mudaria: até 4 mudanças concretas, com medida só se tiver fonte ou marcada "proposta minha, a validar". ` +
+    `viabilidade: fornecedor provável, limite que pesa, risco de execução, custo relativo sem inventar preço. perto_de: peça nossa ou de concorrente parecida (ou "nada perto"). ` +
+    `tendencias: tendências do Radar presentes, "nome (veredito)". prompt_ajustado_en: o prompt de imagem refeito em inglês já com as suas mudanças (mesmas regras de foto de estúdio).` });
+  aviso("Lendo a imagem...", false, 3000);
+  it.critica = await chamarClaude(partes, S_CRITICA, "medium");
+  await salvarSessao(sessao); desenharGaleria();
+}
+
+async function gerarAjuste(it) {
+  if (!(await confirmarCusto(1, "1k"))) return;
+  const v = it.varId ? todasVariacoes().find((x) => x.id === it.varId) : null;
+  const d = todasDirecoes().find((x) => x.letra === it.letra);
+  const nums = v ? v.refs : [...new Set((d?.variacoes || []).flatMap((x) => x.refs))].slice(0, 4);
+  await rodarPedidos([{ tipo: it.tipo, varId: it.varId, letra: it.letra, nome: it.nome.replace(/ \(ajuste.*\)$/, "") + " (ajuste)", conceito: it.conceito, prompt: it.critica.prompt_ajustado_en, refs: refsDe(nums), aspect: it.aspect }], "1k");
 }
 
 function nomeArquivo(it) {
