@@ -219,7 +219,13 @@ async function mgGerar({ prompt, refs = [], resolucao = "1k", seed, aspect = "sq
   refs.slice(0, 4).forEach((d, i) => { corpo[campos[i]] = b64(d); });
   const r = await fetch(MG_BASE, { method: "POST", headers: { "Content-Type": "application/json", "x-magnific-api-key": key }, body: JSON.stringify(corpo) });
   const j = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(`Magnific ${r.status}: ${j.message || JSON.stringify(j.invalid_params || j)}`);
+  if (!r.ok) {
+    const txt = `${j.message || ""} ${JSON.stringify(j)}`;
+    // Regra do Steph (10/12): nunca comprar crédito adicional, só usar o saldo já pago.
+    if (r.status === 402 || /credit|balance|insufficient|quota|saldo/i.test(txt))
+      throw new Error("Os créditos já pagos do Magnific acabaram ou não cobrem este pedido. Não compre crédito extra: espere o saldo renovar no plano.");
+    throw new Error(`Magnific ${r.status}: ${j.message || JSON.stringify(j.invalid_params || j)}`);
+  }
   const task = j.data?.task_id;
   if (!task) throw new Error("Magnific não devolveu o número da tarefa.");
   for (let i = 0; i < 90; i++) {
@@ -243,7 +249,7 @@ function confirmarCusto(n, resolucao) {
       el("h2", {}, "Confirmar gasto"),
       el("p", {}, `${n} imagem(ns) em ${resolucao} no Magnific (FLUX.2 Klein).`),
       preco
-        ? el("p", {}, el("b", {}, `Estimativa: ${n} × US$ ${preco.toFixed(3)} = US$ ${(n * preco).toFixed(3)}`), el("small", {}, "Preço da tabela da API do Magnific (FLUX.2 Klein, o modelo mais barato que aceita referência)."))
+        ? el("p", {}, el("b", {}, `Estimativa: ${n} × US$ ${preco.toFixed(3)} = US$ ${(n * preco).toFixed(3)}`), el("small", {}, "Sai do saldo de créditos já pago do Magnific (nunca compra crédito extra). Valor pela tabela da API, FLUX.2 Klein."))
         : el("p", {}, el("b", {}, "Preço por imagem não configurado."), el("small", {}, "Coloque em Configurações o valor do FLUX.2 Klein que aparece em magnific.com/api/pricing.")),
       el("div", { class: "acoes" },
         el("button", { class: "bt linha", onclick: () => { fecharModal(); res(false); } }, "Cancelar"),
