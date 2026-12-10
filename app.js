@@ -677,6 +677,7 @@ function desenharGaleria() {
           el("button", { class: "bt mini " + (it.voto === "nao" ? "cheio" : "linha"), onclick: () => votar("nao") }, "Não"),
           it.status === "ok" ? el("button", { class: "bt mini linha", title: "Leitura de diretor criativo desta imagem (usa a assinatura do Claude)", onclick: (e) => comBotao(e.currentTarget, () => criticar(it)) }, it.critica ? "Criticar de novo" : "Crítica") : null,
           it.critica?.prompt_ajustado_en ? el("button", { class: "bt mini linha", title: "Gera de novo com os ajustes da crítica (Magnific)", onclick: () => gerarAjuste(it) }, "Gerar ajuste") : null,
+          it.status !== "gerando" ? el("button", { class: "bt mini linha", title: "Refaz esta imagem com o mesmo prompt e outra semente (Magnific)", onclick: (e) => comBotao(e.currentTarget, () => gerarDeNovo(it)) }, "Gerar de novo") : null,
           it.status === "ok" ? el("button", { class: "bt mini linha", onclick: () => altaResolucao(it) }, "Alta (2k)") : null,
           it.status === "ok" ? el("a", { class: "bt mini linha", href: src, download: nomeArquivo(it), target: "_blank" }, "Baixar") : null,
         )),
@@ -728,6 +729,14 @@ async function gerarAjuste(it) {
   const d = todasDirecoes().find((x) => x.letra === it.letra);
   const nums = v ? v.refs : [...new Set((d?.variacoes || []).flatMap((x) => x.refs))].slice(0, 4);
   await rodarPedidos([{ tipo: it.tipo, varId: it.varId, letra: it.letra, nome: it.nome.replace(/ \(ajuste.*\)$/, "") + " (ajuste)", conceito: it.conceito, prompt: it.critica.prompt_ajustado_en, refs: refsDe(nums), aspect: it.aspect }], "1k");
+}
+
+async function gerarDeNovo(it) {
+  if (!(await confirmarCusto(1, it.resolucao || "1k"))) return;
+  const v = it.varId ? todasVariacoes().find((x) => x.id === it.varId) : null;
+  const d = todasDirecoes().find((x) => x.letra === it.letra);
+  const nums = v ? v.refs : [...new Set((d?.variacoes || []).flatMap((x) => x.refs))].slice(0, 4);
+  await rodarPedidos([{ tipo: it.tipo, varId: it.varId, letra: it.letra, nome: it.nome.replace(/ \(nova\)$/, "") + " (nova)", conceito: it.conceito, prompt: it.prompt, refs: refsDe(nums), aspect: it.aspect, rodada: it.rodada }], it.resolucao || "1k");
 }
 
 function nomeArquivo(it) {
