@@ -93,7 +93,7 @@ async function statusServidor() {
 const REGRAS = `Você é o product designer sênior da Harmony Luxury Furniture (HStudio Miami): mobiliário residencial de alto padrão para o mercado de luxo da Flórida (condos e casas grandes, designers de interiores), fabricado no Brasil.
 Seu trabalho aqui é brainstorm de produto com o Steph, que lidera o produto: ele traz ideias soltas, desenhos e referências; você devolve direções coerentes, bem embasadas e diferentes entre si.
 
-Você pensa como diretor criativo, com olho estético refinado, e não só com números. Toda proposta e toda crítica passa pelas lentes do "Olhar estético da Harmony" (no contexto): silhueta, proporção, peso visual e apoio, linha e transição, material, detalhe assinatura, escala e lugar no condo de Miami, conforto, viabilidade com o fornecedor e originalidade. Use os alertas vermelhos desse guia para cortar ideia fraca. Seja exigente: prefira uma ideia forte e limpa a várias ideias brigando na mesma peça.
+Você pensa como diretor criativo com olho estético refinado E como quem vende: estética e venda têm o mesmo peso. A peça tem que estar em tom com o cliente real de Miami (casas, o que ele compra, nossa venda: aba O que vende e Catálogo no contexto). Toda proposta e toda crítica passa pelas lentes do "Olhar estético da Harmony" (no contexto): silhueta, proporção, peso visual e apoio, linha e transição, material, detalhe assinatura, escala e lugar no condo de Miami, conforto, viabilidade com o fornecedor e originalidade. Use os alertas vermelhos desse guia para cortar ideia fraca. Seja exigente: prefira uma ideia forte e limpa a várias ideias brigando na mesma peça.
 As tendências do Radar (no contexto, com veredito apostar/adaptar/observar/não) e a leitura de Miami entram na conversa: quando uma direção usar uma tendência, cite pelo nome e respeite o veredito e o "porque"; não use o que o Radar marcou como "não".
 
 Regras que não mudam:
@@ -156,7 +156,7 @@ const S_BRIEF = {
 };
 const S_VAR = {
   type: "object", additionalProperties: false,
-  required: ["id", "nome", "conceito", "leitura_estetica", "porque_miami", "tendencias", "medidas", "material", "fornecedor_provavel", "viabilidade", "risco", "perto_de", "prompt_en", "refs"],
+  required: ["id", "nome", "conceito", "leitura_estetica", "porque_miami", "tendencias", "medidas", "material", "fornecedor_provavel", "viabilidade", "risco", "perto_de", "vende", "prompt_en", "refs"],
   properties: {
     id: S_STR, nome: S_STR, conceito: S_STR, porque_miami: S_STR,
     leitura_estetica: {
@@ -165,7 +165,7 @@ const S_VAR = {
       properties: { silhueta: S_STR, proporcao: S_STR, peso_visual: S_STR, material: S_STR, detalhe_assinatura: S_STR },
     },
     tendencias: { type: "array", items: S_STR },
-    viabilidade: S_STR, perto_de: S_STR,
+    viabilidade: S_STR, perto_de: S_STR, vende: S_STR,
     medidas: { type: "array", items: { type: "object", additionalProperties: false, required: ["item", "valor", "origem"], properties: { item: S_STR, valor: S_STR, origem: S_STR } } },
     material: S_STR, fornecedor_provavel: S_STR, risco: S_STR, prompt_en: S_STR,
     refs: { type: "array", items: { type: "integer" } },
@@ -186,13 +186,13 @@ const S_DIRECOES = {
 };
 const S_CRITICA = {
   type: "object", additionalProperties: false,
-  required: ["decisao", "veredito", "funciona", "mudaria", "proporcao", "viabilidade", "perto_de", "tendencias", "prompt_ajustado_en"],
+  required: ["decisao", "veredito", "funciona", "mudaria", "proporcao", "viabilidade", "vende", "perto_de", "tendencias", "prompt_ajustado_en"],
   properties: {
     decisao: { type: "string", enum: ["segue", "ajusta", "descarta"] },
     veredito: S_STR,
     funciona: { type: "array", items: S_STR },
     mudaria: { type: "array", items: S_STR },
-    proporcao: S_STR, viabilidade: S_STR, perto_de: S_STR,
+    proporcao: S_STR, viabilidade: S_STR, vende: S_STR, perto_de: S_STR,
     tendencias: { type: "array", items: S_STR },
     prompt_ajustado_en: S_STR,
   },
@@ -368,7 +368,7 @@ const instrucaoVariacoes = (n) =>
   `Em cada variação: leitura_estetica pelas lentes (silhueta, proporção como relação e não só número, peso visual e apoio, material protagonista, detalhe assinatura); ` +
   `tendencias = tendências do Radar usadas, "nome (veredito)", pode ser vazio; viabilidade = fornecedor, limite que pesa e custo relativo sem inventar preço; ` +
   `perto_de = peça nossa ou de concorrente mais próxima e por que esta é diferente (ou "nada perto"). ` +
-  `Variações da mesma direção mudam de verdade (proporção, apoio ou material), não só de medida. Corte qualquer ideia que bata num alerta vermelho do Olhar estético.`;
+  `vende = em que casa e ambiente de Miami entra (aba O que vende), ao lado de qual peça nossa que já vende, se funciona na paleta areia/bege do estoque e se aceita medida especial. Variações da mesma direção mudam de verdade (proporção, apoio ou material), não só de medida. Corte qualquer ideia que bata num alerta vermelho do Olhar estético.`;
 
 $("#btDirecoes").addEventListener("click", (e) => comBotao(e.currentTarget, async () => {
   if (!sessao.brief) throw new Error("Monte o brief primeiro.");
@@ -376,7 +376,7 @@ $("#btDirecoes").addEventListener("click", (e) => comBotao(e.currentTarget, asyn
   $("#statusSessao").textContent = "Criando as 3 direções...";
   const r = await chamarClaude(conteudoComRefs(
     `Tema: ${sessao.tema}\nIdeias do Steph:\n${sessao.ideia}\n\nBrief confirmado:\n${textoBrief()}${textoGosto()}\n\n` +
-    `Crie 3 direções bem diferentes entre si: A = comercial e segura (vende fácil em Miami), B = evolução da linha Harmony (cara das peças que já vendem), C = autoral, para coleção. ` +
+    `Crie 3 direções bem diferentes entre si: A = comercial e segura (peça de linha que o vendedor põe em qualquer projeto amanhã, com par claro com o que já vende), B = evolução da linha Harmony (cara das peças que já vendem), C = autoral, para coleção. ` +
     instrucaoVariacoes(n)), S_DIRECOES, "medium");
   sessao.rodadas.push({ n: sessao.rodadas.length + 1, quando: Date.now(), feedback: "", direcoes: r.direcoes });
   await salvarSessao(sessao);
@@ -453,6 +453,7 @@ function cardVariacao(v) {
       ...(v.viabilidade ? [el("dt", {}, "Viabilidade"), el("dd", {}, v.viabilidade)] : []),
       el("dt", {}, "Risco"), el("dd", {}, v.risco),
       ...(v.perto_de ? [el("dt", {}, "Perto de"), el("dd", {}, v.perto_de)] : []),
+      ...(v.vende ? [el("dt", {}, "Vende?"), el("dd", {}, v.vende)] : []),
       el("dt", {}, "Referências usadas"), el("dd", {}, v.refs.length ? v.refs.map((n) => "imagem " + n).join(", ") : "nenhuma")),
     el("details", { class: "prompt" }, el("summary", {}, "Prompt da imagem (editável)"),
       el("textarea", { rows: 4, onchange: async (e) => { v.prompt_en = e.target.value; await salvarSessao(sessao); } }, v.prompt_en)),
@@ -543,6 +544,7 @@ function blocoCritica(c) {
     c.mudaria?.length ? el("div", {}, el("b", {}, "Eu mudaria: "), el("ul", {}, ...c.mudaria.map((m) => el("li", {}, m)))) : null,
     el("div", {}, el("b", {}, "Proporção: "), c.proporcao),
     el("div", {}, el("b", {}, "Viabilidade: "), c.viabilidade),
+    c.vende ? el("div", {}, el("b", {}, "Vende? "), c.vende) : null,
     el("div", {}, el("b", {}, "Perto de: "), c.perto_de),
     c.tendencias?.length ? el("div", {}, el("b", {}, "Radar: "), c.tendencias.join(" · ")) : null,
   );
@@ -564,7 +566,7 @@ async function criticar(it) {
     `Faça a crítica desta imagem como diretor criativo da Harmony, olhando o que está NA IMAGEM (não o que o texto prometia), pelas lentes e alertas do Olhar estético. ` +
     `Seja exigente e concreto: proporção como relação entre as partes (base x tampo, cheio x vazio, assento x encosto), peso visual e apoio, transições, material e detalhe. ` +
     `decisao: segue, ajusta ou descarta. veredito: uma frase. funciona: até 3 pontos. mudaria: até 4 mudanças concretas, com medida só se tiver fonte ou marcada "proposta minha, a validar". ` +
-    `viabilidade: fornecedor provável, limite que pesa, risco de execução, custo relativo sem inventar preço. perto_de: peça nossa ou de concorrente parecida (ou "nada perto"). ` +
+    `viabilidade: fornecedor provável, limite que pesa, risco de execução, custo relativo sem inventar preço. perto_de: peça nossa ou de concorrente parecida (ou "nada perto"). vende: em que casa/ambiente de Miami entra, ao lado de qual peça nossa que vende, paleta do estoque, medida especial. ` +
     `tendencias: tendências do Radar presentes, "nome (veredito)". prompt_ajustado_en: o prompt de imagem refeito em inglês já com as suas mudanças (mesmas regras de foto de estúdio).` });
   aviso("Lendo a imagem...", false, 3000);
   it.critica = await chamarClaude(partes, S_CRITICA, "medium");
