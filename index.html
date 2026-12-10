@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex, nofollow">
 <title>HStudio Ideation</title>
-<link rel="stylesheet" href="style.css?v=5">
+<link rel="stylesheet" href="style.css?v=6">
 </head>
 <body>
 <aside id="lateral">
@@ -80,6 +80,16 @@
     </div>
 
     <div id="etapa-galeria" class="etapa-corpo oculto">
+      <div class="refino">
+        <label class="rotulo">O que achou destas imagens? Critique aqui e eu ajusto o brief e as direções antes de gerar de novo</label>
+        <textarea id="refino" rows="3" placeholder="Ex.: a A ficou pesada, quero a base mais fina; gostei do encosto da C2; nada de metal dourado; tudo mais baixo"></textarea>
+        <div class="acoes-refino">
+          <label class="rotulo-inline"><input type="checkbox" id="refinoVer" checked> o Claude olha as imagens da última rodada</label>
+          <button id="btGerarAtual" class="bt linha" type="button">Gerar imagens da rodada atual</button>
+          <button id="btRefinar" class="bt cheio" type="button">Refinar e gerar</button>
+        </div>
+        <div id="resumoRodada"></div>
+      </div>
       <div id="galeria" class="galeria"></div>
       <div class="acoes">
         <button id="btExportar" class="bt linha">Exportar sessão (JSON)</button>
@@ -91,6 +101,6 @@
 <div id="modal" class="modal oculto"><div class="caixa" id="modalCaixa"></div></div>
 <div id="aviso" class="aviso oculto"></div>
 
-<script type="module" src="app.js?v=8"></script>
+<script type="module" src="app.js?v=9"></script>
 </body>
 </html>

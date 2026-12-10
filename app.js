@@ -532,9 +532,25 @@ function cardVariacao(v) {
 }
 
 // ---------- gerar imagens ----------
-function todasDirecoes() { return sessao.rodadas.flatMap((r) => r.direcoes); }
+function todasDirecoes() { return [...sessao.rodadas].reverse().flatMap((r) => r.direcoes); }
 function todasVariacoes() { return todasDirecoes().flatMap((d) => d.variacoes.map((v) => ({ ...v, _letra: d.letra }))); }
 const refsDe = (nums) => (nums || []).map((n) => sessao.refs[n - 1]?.dataUrl).filter(Boolean);
+
+function pedidosFolha() {
+  const ult = sessao.rodadas[sessao.rodadas.length - 1];
+  return ult.direcoes.map((d) => ({
+    tipo: "folha", letra: d.letra, nome: `Folha ${d.letra} · ${d.nome}`, conceito: d.conceito, prompt: d.prompt_folha_en,
+    refs: refsDe([...new Set(d.variacoes.flatMap((v) => v.refs))].slice(0, 4)), aspect: "horizontal_2_1",
+  }));
+}
+async function gerarFolhasAtuais() {
+  if (!sessao.rodadas.length) throw new Error("Ainda não tem direções nesta sessão.");
+  const pedidos = pedidosFolha();
+  if (!(await confirmarCusto(pedidos.length, "1k"))) return;
+  irPara("galeria");
+  await rodarPedidos(pedidos, "1k");
+}
+$("#btGerarAtual").addEventListener("click", (e) => comBotao(e.currentTarget, gerarFolhasAtuais));
 
 $("#btGerar").addEventListener("click", (e) => comBotao(e.currentTarget, async () => {
   const modo = $("#modoImg").value;
@@ -556,7 +572,7 @@ $("#btGerar").addEventListener("click", (e) => comBotao(e.currentTarget, async (
 }));
 
 async function rodarPedidos(pedidos, resolucao) {
-  const itens = pedidos.map((p) => ({ id: uid(), ...p, refs: undefined, nRefs: p.refs.length, resolucao, seed: p.seed ?? Math.floor(Math.random() * 4e9), quando: Date.now(), status: "gerando" }));
+  const itens = pedidos.map((p) => ({ id: uid(), ...p, refs: undefined, nRefs: p.refs.length, rodada: p.rodada ?? sessao.rodadas.length, resolucao, seed: p.seed ?? Math.floor(Math.random() * 4e9), quando: Date.now(), status: "gerando" }));
   sessao.imagens.unshift(...itens);
   await salvarSessao(sessao); desenharGaleria();
   await Promise.all(itens.map(async (it, i) => {
@@ -572,6 +588,67 @@ async function rodarPedidos(pedidos, resolucao) {
   if (erros.length) aviso(`${erros.length} imagem(ns) com erro: ${erros[0].erro}`, true, 10000);
 }
 
+// ---------- refino na tela de imagens (Steph, 10/12: criticar o que vê e já realinhar tudo) ----------
+const S_REFINO = {
+  type: "object", additionalProperties: false, required: ["mudancas", "brief", "direcoes"],
+  properties: { mudancas: { type: "array", items: S_STR }, brief: S_BRIEF, direcoes: S_DIRECOES.properties.direcoes },
+};
+function imagensDaUltimaRodada() {
+  const ok = sessao.imagens.filter((i) => i.status === "ok" && (i.dataUrl || i.url));
+  const n = sessao.rodadas.length;
+  const desta = ok.filter((i) => i.rodada === n);
+  return (desta.length ? desta : ok).slice(0, 6);
+}
+$("#btRefinar").addEventListener("click", (e) => comBotao(e.currentTarget, async () => {
+  const fb = $("#refino").value.trim();
+  if (!sessao.brief || !sessao.rodadas.length) throw new Error("Ainda não tem brief e direções nesta sessão.");
+  const imgs = imagensDaUltimaRodada();
+  const votos = imgs.filter((i) => i.voto || i.motivo).map((i) => `- ${i.nome}: ${i.voto === "gostei" ? "GOSTOU" : i.voto === "nao" ? "NÃO GOSTOU" : "sem voto"}${i.motivo ? ` | ${i.motivo}` : ""}`).join("\n");
+  if (!fb && !votos) throw new Error("Escreva o que achou (ou marque Gostei/Não com o motivo nas imagens).");
+  const anteriores = sessao.rodadas.map((ro) => `Rodada ${ro.n}${ro.feedback ? ` (pedido: ${ro.feedback})` : ""}:\n` + ro.direcoes.map((d) =>
+    `${d.letra} ${d.nome}: ${d.conceito}\n` + d.variacoes.map((v) => `  ${v.id} ${v.nome}: ${v.conceito} | ${v.material}`).join("\n")).join("\n")).join("\n\n");
+  const partes = conteudoComRefs("").slice(0, -1);
+  if ($("#refinoVer").checked) {
+    for (const it of imgs) {
+      const img = it.dataUrl || (await urlParaDataUrl(it.url));
+      if (!img) continue;
+      partes.push({ type: "text", text: `IMAGEM GERADA: ${it.nome} (o que se pretendia: ${it.conceito || ""})` });
+      partes.push({ type: "image", source: { type: "base64", media_type: "image/jpeg", data: b64(img) } });
+    }
+  }
+  const n = +$("#nVar").value;
+  partes.push({ type: "text", text:
+    `Tema: ${sessao.tema}\nIdeias do Steph:\n${sessao.ideia}\n\nBrief atual:\n${textoBrief()}\n\nRodadas até agora:\n${anteriores}\n\n` +
+    `Votos e comentários do Steph nas imagens desta rodada:\n${votos || "(nenhum)"}${textoGosto()}\n\n` +
+    `CRÍTICA DO STEPH OLHANDO AS IMAGENS: ${fb || "(só os votos acima)"}\n\n` +
+    `Este é um refino: o Steph olhou as imagens e quer realinhar tudo antes de gerar de novo, até chegar num consenso. ` +
+    `1) brief = o brief inteiro atualizado com a crítica (mesmos campos; mantenha o que continua valendo, mude o que a crítica pede; leitura_referencias continua sobre as imagens de referência do Steph). ` +
+    `2) mudancas = de 2 a 6 frases curtas dizendo o que mudou e por quê (o que sai, o que fica, o que ajusta), olhando o que está NAS imagens geradas. ` +
+    `3) direcoes = a nova rodada: mantenha e aprofunde o que o Steph aprovou, corrija o que ele criticou, corte o que ele vetou; 3 direções salvo se a crítica pedir focar em menos. ` +
+    `Use letras novas que não repitam as das rodadas anteriores (depois do Z, AA, AB...). ` + instrucaoVariacoes(n) });
+  $("#statusSessao").textContent = "Refinando brief e direções com a sua crítica...";
+  try {
+    const r = await chamarClaude(partes, S_REFINO, "medium");
+    sessao.brief = { ...sessao.brief, ...r.brief };
+    sessao.rodadas.push({ n: sessao.rodadas.length + 1, quando: Date.now(), feedback: fb || "(votos nas imagens)", refino: true, mudancas: r.mudancas, direcoes: r.direcoes });
+    $("#refino").value = "";
+    await salvarSessao(sessao);
+  } finally { $("#statusSessao").textContent = ""; }
+  desenharBrief(); desenharDirecoes(); desenharResumoRodada();
+  await gerarFolhasAtuais();
+}));
+
+function desenharResumoRodada() {
+  const alvo = $("#resumoRodada");
+  const ro = sessao?.rodadas[sessao.rodadas.length - 1];
+  if (!ro) { alvo.replaceChildren(); return; }
+  alvo.replaceChildren(el("div", { class: "resumo-rodada" },
+    el("b", {}, `Rodada atual: ${ro.n}`), ro.feedback ? ` · "${ro.feedback}"` : "",
+    ro.mudancas?.length ? el("ul", {}, ...ro.mudancas.map((m) => el("li", {}, m))) : null,
+    ...ro.direcoes.map((d) => el("div", { class: "dir" }, el("b", {}, `${d.letra} · ${d.nome}: `), d.conceito,
+      " ", el("span", { class: "ajuda" }, `(${d.variacoes.map((v) => v.id).join(", ")})`)))));
+}
+
 // ---------- galeria + gosto ----------
 function registrarGosto(it, voto) {
   const g = JSON.parse(conf.get("gosto", "[]")).filter((x) => x.imgId !== it.id);
@@ -580,6 +657,7 @@ function registrarGosto(it, voto) {
 }
 
 function desenharGaleria() {
+  desenharResumoRodada();
   const g = $("#galeria");
   if (!sessao?.imagens.length) { g.replaceChildren(el("p", { class: "ajuda" }, "As imagens geradas aparecem aqui.")); return; }
   g.replaceChildren(...sessao.imagens.map((it) => {
